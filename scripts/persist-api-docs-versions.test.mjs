@@ -13,6 +13,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 import {
   PACKAGE_NAMES,
   promoteVersions,
@@ -153,18 +154,26 @@ function fakeGitHub({ conflict = false, reject = 0 } = {}) {
   return { api, trees, commits, configs };
 }
 
-test('App writer batches exactly two allowlisted manifests atomically and is idempotent', async () => {
-  const fake = fakeGitHub();
-  const versions = { web: ['0.17.0'], node: ['0.18.0'] };
-  assert.equal(await persistVersions(fake.api, versions), 'commit-1');
-  assert.deepEqual(fake.trees[0].tree.map((entry) => entry.path), [
-    'api-docs/web-versions.json', 'api-docs/node-versions.json'
-  ]);
-  assert.equal(fake.commits.length, 1);
-  assert.deepEqual(fake.commits[0].parents, ['head-1']);
-  assert.equal(await persistVersions(fake.api, versions), 'commit-1');
-  assert.equal(fake.commits.length, 1);
-});
+for (const keys of [['web'], ['node'], ['web', 'node']]) {
+  test(`App writer atomically persists ${keys.join(
+    '+'
+  )} without empty commits or changing other manifests`, async () => {
+    const fake = fakeGitHub();
+    const versions = Object.fromEntries(keys.map((key) => [key, ['0.17.0']]));
+    assert.equal(await persistVersions(fake.api, versions), 'commit-1');
+    assert.deepEqual(
+      fake.trees[0].tree.map((entry) => entry.path),
+      keys.map((key) => `api-docs/${key}-versions.json`)
+    );
+    for (const key of ['web', 'node']) {
+      if (!keys.includes(key)) assert.deepEqual(fake.configs[key], initial);
+    }
+    assert.equal(fake.commits.length, 1);
+    assert.deepEqual(fake.commits[0].parents, ['head-1']);
+    assert.equal(await persistVersions(fake.api, versions), 'commit-1');
+    assert.equal(fake.commits.length, 1);
+  });
+}
 
 test('concurrent main updates recompute promotions, preserve retirement and cannot downgrade', async () => {
   const fake = fakeGitHub({ conflict: true });
@@ -198,26 +207,198 @@ test('GitHub client requires a dedicated token and surfaces HTTP errors', async 
 });
 
 test('workflow isolates the App writer and explicitly deploys after publication', async () => {
-  const releaseWorkflow = await readFile(new URL('.github/workflows/release.yml', ROOT), 'utf8');
-  const docs = await readFile(new URL('.github/workflows/docs.yml', ROOT), 'utf8');
+  const releaseWorkflow = await readFile(
+    new URL('.github/workflows/release.yml', ROOT),
+    'utf8'
+  );
+  const docs = await readFile(
+    new URL('.github/workflows/docs.yml', ROOT),
+    'utf8'
+  );
   const writer = docs.split('  promote:\n')[1].split('  build:\n')[0];
   const build = docs.split('  build:\n')[1].split('  deploy:\n')[0];
   assert.match(writer, /app-id: \$\{\{ vars.C2PA_DOCS_APP_ID \}\}/);
-  assert.match(writer, /private-key: \$\{\{ secrets.C2PA_DOCS_APP_PRIVATE_KEY \}\}/);
-  assert.match(writer, /repositories: \$\{\{ github.event.repository.name \}\}/);
+  assert.match(
+    writer,
+    /private-key: \$\{\{ secrets.C2PA_DOCS_APP_PRIVATE_KEY \}\}/
+  );
+  assert.match(
+    writer,
+    /repositories: \$\{\{ github.event.repository.name \}\}/
+  );
   assert.match(writer, /permission-contents: write/);
   assert.match(writer, /persist-credentials: false/);
-  assert.doesNotMatch(writer, /install-dependencies|pnpm|npm install|concurrency:/);
+  assert.match(writer, /run: node scripts\/persist-api-docs-versions.mjs/);
+  assert.match(writer, /PUBLISHED_PACKAGES: \$\{\{ inputs.published-packages/);
+  assert.match(writer, /DOCS_RELEASE_TAG: \$\{\{ inputs.docs-release-tag/);
+  assert.doesNotMatch(
+    writer,
+    /install-dependencies|pnpm|npm install|concurrency:/
+  );
   assert.doesNotMatch(writer, /GITHUB_TOKEN|pages: write|id-token: write/);
   assert.match(build, /needs: promote/);
   assert.doesNotMatch(build, /DOCS_APP_TOKEN|pages: write|id-token: write/);
   assert.match(docs, /Reject stale main snapshots/);
   assert.match(docs, /if: steps.current.outputs.deploy == 'true'/);
-  assert.match(docs, /push:\n {4}branches: \[main\]/);
+  assert.doesNotMatch(docs, /^ {2}(?:push|schedule):/m);
+  assert.match(
+    docs,
+    /^concurrency:\n {2}group: api-documentation-main\n {2}cancel-in-progress: false/m
+  );
+  assert.doesNotMatch(docs, /^ {4}concurrency:/m);
+  assert.match(
+    docs,
+    /name: github-pages-\$\{\{ github.run_id \}\}-\$\{\{ github.run_attempt \}\}/
+  );
+  assert.match(
+    docs,
+    /artifact_name: github-pages-\$\{\{ github.run_id \}\}-\$\{\{ github.run_attempt \}\}/
+  );
   assert.match(releaseWorkflow, /needs.release.outputs.published == 'true'/);
   assert.match(releaseWorkflow, /uses: \.\/\.github\/workflows\/docs.yml/);
   assert.match(releaseWorkflow, /publish: pnpm ci:release/);
   assert.doesNotMatch(releaseWorkflow, /^concurrency:/m);
+});
+
+test('docs routing permits credential-free rebuilds but blocks failed promotion, cancellation and non-main runs', async () => {
+  const docs = await readFile(
+    new URL('.github/workflows/docs.yml', ROOT),
+    'utf8'
+  );
+  assert.match(docs, /default: rebuild/);
+  assert.match(docs, /reconcile:\n {8}type: boolean\n {8}default: true/);
+  const condition = (job) => {
+    const block = docs.split(`  ${job}:\n`)[1];
+    const expression = block?.match(/^ {4}if: \|\n((?: {6}.+\n)+)/m)?.[1];
+    assert.ok(expression, `${job} has a bounded multiline condition`);
+    return expression;
+  };
+  const promote = condition('promote');
+  const build = condition('build');
+  const deploy = condition('deploy');
+  const context = (
+    inputs,
+    result = 'skipped',
+    ref = 'refs/heads/main',
+    cancelled = false
+  ) => ({
+    inputs,
+    github: { ref },
+    needs: { promote: { result }, build: { result } },
+    always: () => true,
+    cancelled: () => cancelled
+  });
+  for (const [inputs, expected] of [
+    [{ mode: 'rebuild' }, false],
+    [{ mode: 'reconcile' }, true],
+    [{ reconcile: true }, true],
+    [{ reconcile: false }, false]
+  ]) {
+    assert.equal(
+      Boolean(vm.runInNewContext(promote, context(inputs))),
+      expected
+    );
+    assert.equal(
+      Boolean(
+        vm.runInNewContext(
+          promote,
+          context(inputs, 'skipped', 'refs/heads/feature')
+        )
+      ),
+      false
+    );
+  }
+  for (const result of ['success', 'skipped', 'failure', 'cancelled']) {
+    const expected = ['success', 'skipped'].includes(result);
+    assert.equal(vm.runInNewContext(build, context({}, result)), expected);
+    assert.equal(
+      vm.runInNewContext(build, context({}, result, 'refs/heads/feature')),
+      false
+    );
+    assert.equal(
+      vm.runInNewContext(build, context({}, result, 'refs/heads/main', true)),
+      false
+    );
+    assert.equal(
+      vm.runInNewContext(deploy, context({}, result)),
+      result === 'success'
+    );
+    assert.equal(
+      vm.runInNewContext(deploy, context({}, result, 'refs/heads/main', true)),
+      false
+    );
+  }
+});
+
+test('manifest-only rebuilds reject tag promotion inputs without requesting App credentials', async () => {
+  const docs = await readFile(
+    new URL('.github/workflows/docs.yml', ROOT),
+    'utf8'
+  );
+  const validation = docs
+    .split('      - name: Validate rebuild inputs\n')[1]
+    .split('\n      - ')[0];
+  assert.match(validation, /if: needs.promote.result == 'skipped'/);
+  assert.doesNotMatch(validation, /APP|TOKEN|secrets/);
+  const shell = validation
+    .split('        run: |\n')[1]
+    .split('\n')
+    .map((line) => line.replace(/^ {10}/, ''))
+    .join('\n');
+  for (const tag of ['', '@contentauth/c2pa-web@0.17.0']) {
+    const run = spawnSync('bash', ['-eo', 'pipefail', '-c', shell], {
+      encoding: 'utf8',
+      env: { ...process.env, DOCS_RELEASE_TAG: tag }
+    });
+    assert.equal(run.status, tag ? 1 : 0, run.stderr);
+    if (tag) assert.match(run.stdout, /::error::Choose reconcile mode/);
+  }
+});
+
+test('stale main guard only deploys the current snapshot and surfaces API failures', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'docs-stale-guard-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const docs = await readFile(
+    new URL('.github/workflows/docs.yml', ROOT),
+    'utf8'
+  );
+  const shell = docs
+    .split('      - name: Reject stale main snapshots\n')[1]
+    .split('        run: |\n')[1]
+    .split('\n      - ')[0]
+    .split('\n')
+    .map((line) => line.replace(/^ {10}/, ''))
+    .join('\n');
+  const gh = path.join(root, 'gh');
+  await writeFile(
+    gh,
+    '#!/bin/sh\nprintf "%s\\n" "$CURRENT_SHA"\nexit "${API_STATUS:-0}"\n',
+    { mode: 0o755 }
+  );
+  const output = path.join(root, 'output');
+  for (const [current, status, deploy] of [
+    ['snapshot', '0', true],
+    ['newer-main', '0', false],
+    ['snapshot', '1', false]
+  ]) {
+    await writeFile(output, '');
+    const run = spawnSync('bash', ['-eo', 'pipefail', '-c', shell], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${root}:${process.env.PATH}`,
+        BUILD_SHA: 'snapshot',
+        CURRENT_SHA: current,
+        API_STATUS: status,
+        GITHUB_REPOSITORY: 'contentauth/c2pa-js',
+        GITHUB_OUTPUT: output
+      }
+    });
+    assert.equal(run.status, Number(status), run.stderr);
+    assert.equal(await readFile(output, 'utf8'), deploy ? 'deploy=true\n' : '');
+    if (current !== 'snapshot')
+      assert.match(run.stdout, /::warning::.*rebuild mode/);
+  }
 });
 
 test('release gate excludes bot/docs pushes but retains Changesets and package publication', async (t) => {

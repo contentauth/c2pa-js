@@ -27,7 +27,7 @@ on:
         type: boolean
         default: false
       docs-release-tag:
-        description: 'Stable web or node release tag to promote in docs (leave empty for a rebuild)'
+        description: 'Stable web or node release tag to reconcile and publish (leave empty for a manifest-only rebuild)'
         type: string
         required: false
   push:
@@ -89,8 +89,8 @@ jobs:
             echo "Not a stable web or node release tag; skipping documentation dispatch."
             exit 0
           fi
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main \
-            -f "docs-release-tag=$DOCS_RELEASE_TAG"
+          gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f mode=reconcile -f "docs-release-tag=$DOCS_RELEASE_TAG"
 
   release:
     name: Release
@@ -365,7 +365,7 @@ jobs:
     needs: [release]
     if: |
       always() && !cancelled() && github.ref == 'refs/heads/main' && (
-        needs.release.outputs.published == 'true' ||
+        (needs.release.result == 'success' && needs.release.outputs.published == 'true') ||
         (github.event_name == 'workflow_dispatch' && inputs.version == '')
       )
     permissions:
@@ -374,6 +374,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/docs.yml
     with:
+      reconcile: ${{ github.event_name == 'push' || inputs['docs-release-tag'] != '' }}
       published-packages: ${{ needs.release.outputs.publishedPackages || '[]' }}
       docs-release-tag: ${{ inputs.docs-release-tag || '' }}
     secrets: inherit

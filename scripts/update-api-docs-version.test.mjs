@@ -8,15 +8,13 @@
  */
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import {
   chmod,
-  cp,
   mkdir,
   mkdtemp,
   readFile,
   rm,
-  symlink,
   writeFile
 } from 'node:fs/promises';
 import os from 'node:os';
@@ -254,6 +252,7 @@ test('node promotions preserve metadata, history and web index and reject invali
   const config = {
     ...initial,
     versions: ['0.9.10'],
+    retiredLines: ['0.8'],
     aliases: { '0.9.10': '0.9', '0.9.9': '0.9' }
   };
   await writeFile(filename, JSON.stringify(config));
@@ -342,202 +341,6 @@ test('prereleases, drafts and other package tags cannot change web versions', as
   );
 });
 
-for (const packageKeys of [['web'], ['node'], ['web', 'node']]) {
-  test(`workflow persists ${packageKeys.join(
-    '+'
-  )} to main without empty commits and fails on errors`, async (t) => {
-    const root = await fixture(t);
-    await mkdir(path.join(root, 'scripts'));
-    for (const filename of [
-      'generate-api-docs.mjs',
-      'update-api-docs-version.mjs'
-    ]) {
-      await cp(
-        path.join(ROOT, 'scripts', filename),
-        path.join(root, 'scripts', filename)
-      );
-    }
-    await symlink(
-      path.join(ROOT, 'node_modules'),
-      path.join(root, 'node_modules')
-    );
-    const git = (...args) =>
-      execFileSync('git', args, {
-        cwd: root,
-        encoding: 'utf8',
-        stdio: ['pipe', 'pipe', 'pipe']
-      }).trim();
-    git('init', '-b', 'main');
-    git('config', 'user.name', 'Test');
-    git('config', 'user.email', 'test@example.invalid');
-    git('add', 'api-docs');
-    git('commit', '-m', 'fixture');
-    git('init', '--bare', path.join(root, 'remote.git'));
-    git('remote', 'add', 'origin', path.join(root, 'remote.git'));
-    git('push', 'origin', 'main');
-    const bin = path.join(root, 'bin');
-    await mkdir(bin);
-    for (const [name, script] of Object.entries({
-      gh: '#!/bin/sh\nprintf \'{"tag_name":"%s","draft":false,"prerelease":false}\\n\' "$DOCS_RELEASE_TAG"\n',
-      npm: '#!/bin/sh\nprintf \'"%s"\\n\' "${DOCS_RELEASE_TAG##*@}"\n',
-      sleep: '#!/bin/sh\nexit 0\n'
-    })) {
-      await writeFile(path.join(bin, name), script);
-      await chmod(path.join(bin, name), 0o755);
-    }
-    const workflow = await readFile(
-      path.join(ROOT, '.github/workflows/release.yml'),
-      'utf8'
-    );
-    const shellFor = (packageKey, action) => {
-      const block = workflow
-        .split(
-          `      - name: ${
-            action === 'select'
-              ? 'Resolve stable'
-              : 'Verify release and persist'
-          } ${packageKey} documentation ${
-            action === 'select' ? 'release' : 'version'
-          }\n`
-        )[1]
-        .split('\n      - ')[0];
-      return block
-        .split('        run: |\n')[1]
-        .split('\n')
-        .map((line) => line.replace(/^ {10}/, ''))
-        .join('\n');
-    };
-    const eventPath = path.join(root, 'event.json');
-    const outputPath = path.join(root, 'output');
-    const publications = packageKeys.map((key) => ({
-      name: `@contentauth/c2pa-${key}`,
-      version: key === 'web' ? '0.16.0' : '0.10.0'
-    }));
-    await writeFile(eventPath, '{}');
-    const run = (packageKey, action = 'update') =>
-      spawnSync(
-        'bash',
-        [
-          '--noprofile',
-          '--norc',
-          '-eo',
-          'pipefail',
-          '-c',
-          shellFor(packageKey, action)
-        ],
-        {
-          cwd: root,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
-            RUNNER_TEMP: root,
-            GITHUB_REPOSITORY: 'contentauth/c2pa-js',
-            DOCS_RELEASE_TAG: `@contentauth/c2pa-${packageKey}@${
-              packageKey === 'web' ? '0.16.0' : '0.10.0'
-            }`,
-            GITHUB_EVENT_PATH: eventPath,
-            GITHUB_OUTPUT: outputPath,
-            PUBLISHED_PACKAGES: JSON.stringify(publications)
-          }
-        }
-      );
-    const initialHead = git('rev-parse', 'HEAD');
-    for (const packageKey of ['web', 'node']) {
-      await writeFile(outputPath, '');
-      const selected = run(packageKey, 'select');
-      assert.equal(selected.status, 0, selected.stderr);
-      assert.equal(
-        await readFile(outputPath, 'utf8'),
-        `tag=${
-          packageKeys.includes(packageKey)
-            ? `@contentauth/c2pa-${packageKey}@${
-                packageKey === 'web' ? '0.16.0' : '0.10.0'
-              }`
-            : ''
-        }\n`
-      );
-      if (!packageKeys.includes(packageKey)) continue;
-      const first = run(packageKey);
-      assert.equal(first.status, 0, first.stderr);
-      assert.equal(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/main'));
-      assert.deepEqual(
-        git('diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').split(
-          '\n'
-        ),
-        [`api-docs/${packageKey}-versions.json`]
-      );
-    }
-    const head = git('rev-parse', 'HEAD');
-    assert.deepEqual(
-      git('diff', '--name-only', initialHead, head).split('\n').sort(),
-      packageKeys.map((key) => `api-docs/${key}-versions.json`).sort()
-    );
-    for (const packageKey of packageKeys) {
-      const rerun = run(packageKey);
-      assert.equal(rerun.status, 0, rerun.stderr);
-      assert.equal(git('rev-parse', 'HEAD'), head);
-    }
-    for (const dispatchedTag of [tag, nodeTag]) {
-      await writeFile(
-        eventPath,
-        JSON.stringify({
-          inputs: { 'docs-release-tag': dispatchedTag }
-        })
-      );
-      for (const key of ['web', 'node']) {
-        await writeFile(outputPath, '');
-        const selected = run(key, 'select');
-        assert.equal(selected.status, 0, selected.stderr);
-        const expected = dispatchedTag.startsWith(`@contentauth/c2pa-${key}@`)
-          ? dispatchedTag
-          : '';
-        assert.equal(await readFile(outputPath, 'utf8'), `tag=${expected}\n`);
-      }
-    }
-    const packageKey = packageKeys.at(-1);
-    const filename = `api-docs/${packageKey}-versions.json`;
-
-    await writeFile(
-      path.join(root, 'remote.git/hooks/pre-receive'),
-      '#!/bin/sh\nexit 1\n'
-    );
-    await chmod(path.join(root, 'remote.git/hooks/pre-receive'), 0o755);
-    await writeFile(
-      path.join(root, filename),
-      JSON.stringify(packageKey === 'web' ? initial : { versions: ['0.9.10'] })
-    );
-    git('add', filename);
-    git('commit', '-m', 'restore fixture list');
-    const failedPush = run(packageKey);
-    assert.notEqual(failedPush.status, 0);
-    assert.match(failedPush.stderr, /rejected/);
-
-    const failedHead = git('rev-parse', 'HEAD');
-    await writeFile(
-      path.join(bin, 'gh'),
-      '#!/bin/sh\nprintf \'{"tag_name":"wrong","draft":false,"prerelease":false}\\n\'\n'
-    );
-    const invalidMetadata = run(packageKey);
-    assert.notEqual(invalidMetadata.status, 0);
-    assert.match(invalidMetadata.stderr, /different release/);
-    assert.equal(git('rev-parse', 'HEAD'), failedHead);
-
-    await writeFile(
-      path.join(bin, 'npm'),
-      '#!/bin/sh\nprintf \'"0.0.0"\\n\'\n'
-    );
-    const failedPublication = run(packageKey);
-    assert.notEqual(failedPublication.status, 0);
-    assert.match(failedPublication.stdout, /unavailable after retrying/);
-    await writeFile(path.join(bin, 'npm'), '#!/bin/sh\nexit 1\n');
-    const missingPublication = run(packageKey);
-    assert.notEqual(missingPublication.status, 0);
-    assert.match(missingPublication.stdout, /unavailable after retrying/);
-    assert.equal(git('rev-parse', 'HEAD'), failedHead);
-  });
-}
-
 test('release events dispatch docs on main without entering the Pages environment', async (t) => {
   const root = await fixture(t);
   const workflow = await readFile(
@@ -609,11 +412,13 @@ test('release events dispatch docs on main without entering the Pages environmen
     assert.deepEqual((await readFile(argsFile, 'utf8')).trim().split('\n'), [
       'workflow',
       'run',
-      'release.yml',
+      'docs.yml',
       '--repo',
       'contentauth/c2pa-js',
       '--ref',
       'main',
+      '-f',
+      'mode=reconcile',
       '-f',
       `docs-release-tag=${releaseTag}`
     ]);
@@ -643,12 +448,14 @@ test('release routing only deploys from main and preserves explicit Changesets/m
   assert.match(workflow, /release:\n {4}types: \[published\]/);
   assert.match(workflow, /if: github\.event_name == 'push'/);
   const docs = workflow.split('  publish-docs:\n')[1];
-  const condition = docs.split('    if: |\n')[1].split('    concurrency:')[0];
+  const condition = docs.match(/^ {4}if: \|\n((?: {6}.+\n)+)/m)?.[1];
+  assert.ok(condition, 'publish-docs has a bounded multiline condition');
   const shouldDeploy = (
     eventName,
     event = {},
     published = '',
-    ref = 'refs/heads/main'
+    ref = 'refs/heads/main',
+    result = 'success'
   ) =>
     vm.runInNewContext(condition, {
       always: () => true,
@@ -656,7 +463,7 @@ test('release routing only deploys from main and preserves explicit Changesets/m
       startsWith: (value, prefix) => value.startsWith(prefix),
       github: { event_name: eventName, event, ref },
       inputs: { version: event.version || '' },
-      needs: { release: { outputs: { published } } }
+      needs: { release: { result, outputs: { published } } }
     });
   assert.equal(
     shouldDeploy('release', { release }, '', `refs/tags/${tag}`),
@@ -685,6 +492,15 @@ test('release routing only deploys from main and preserves explicit Changesets/m
   );
   assert.equal(shouldDeploy('push', {}, 'true'), true);
   assert.equal(shouldDeploy('push', {}, 'false'), false);
+  assert.equal(shouldDeploy('push'), false);
+  assert.equal(
+    shouldDeploy('push', {}, 'true', 'refs/heads/main', 'failure'),
+    false
+  );
+  assert.equal(
+    shouldDeploy('push', {}, 'true', 'refs/heads/main', 'skipped'),
+    false
+  );
   assert.equal(shouldDeploy('workflow_dispatch'), true);
   assert.equal(
     shouldDeploy('workflow_dispatch', { inputs: { 'docs-release-tag': tag } }),
@@ -717,19 +533,20 @@ test('release routing only deploys from main and preserves explicit Changesets/m
     /github\.event_name == 'workflow_dispatch' && inputs\.version == ''/
   );
   assert.match(docs, /github\.ref == 'refs\/heads\/main'/);
-  assert.match(docs, /ref: main/);
-  assert.match(docs, /contents: write/);
-  assert.equal(docs.split('run: pnpm ci:docs').length - 1, 1);
-  assert.equal(docs.split('uses: actions/deploy-pages@v4').length - 1, 1);
-  assert.ok(
-    docs.indexOf('update node "$metadata"') < docs.indexOf('run: pnpm ci:docs')
+  assert.match(docs, /uses: \.\/\.github\/workflows\/docs.yml/);
+  assert.match(
+    docs,
+    /published-packages: \$\{\{ needs.release.outputs.publishedPackages/
   );
-  assert.ok(
-    docs.indexOf('git push origin HEAD:main') <
-      docs.indexOf('run: pnpm ci:docs')
-  );
-  assert.ok(
-    docs.indexOf('run: pnpm ci:docs') <
-      docs.indexOf('uses: actions/deploy-pages@v4')
-  );
+  const reconcile = docs.match(/reconcile: \$\{\{ (.+) \}\}/)?.[1];
+  assert.ok(reconcile);
+  const shouldReconcile = (eventName, releaseTag = '') =>
+    vm.runInNewContext(reconcile, {
+      github: { event_name: eventName },
+      inputs: { 'docs-release-tag': releaseTag }
+    });
+  assert.equal(shouldReconcile('push'), true);
+  assert.equal(shouldReconcile('workflow_dispatch'), false);
+  assert.equal(shouldReconcile('workflow_dispatch', tag), true);
+  assert.equal(shouldReconcile('workflow_dispatch', nodeTag), true);
 });

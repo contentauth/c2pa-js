@@ -189,10 +189,22 @@ those source files and the versioned sites. Rebuilding one versioned site does
 not remove the other. Generated files are ignored by Git, but the version lists
 and selector assets remain tracked.
 
-The reusable `API documentation` workflow builds the complete site after
-successful promotion. Main-branch pushes (including documentation-only changes)
-and manual dispatch also reconcile publications and rebuild the site without
-requiring a new package release. GitHub Pages publishes `api-docs/` as the root.
+The reusable `API documentation` workflow builds and publishes the complete site
+after release-triggered promotion. It has no push or scheduled trigger: ordinary
+main-branch pushes retain CI and package-release automation but do not publish
+documentation unless Changesets actually publishes packages. GitHub Pages
+publishes `api-docs/` as the root.
+
+For manual runs, select **API documentation**, target **main**, and choose:
+
+- **reconcile**: verify stable GitHub releases against npm, update the manifests
+  with the documentation App, then build and publish. Use this to recover a
+  missed or failed release promotion. An optional exact `docs-release-tag`
+  requires that release to become available on both GitHub and npm.
+- **rebuild** (default): build and publish the manifests already on current
+  `main`, without promotion or a documentation App token. Use this for generator,
+  selector, source documentation, or human-reviewed manifest changes. Leave
+  `docs-release-tag` empty; a tag requires reconcile mode.
 
 The promotion job installs no project dependencies and runs no documentation
 generation. Its repository-scoped GitHub App token writes only the two manifest
@@ -200,16 +212,22 @@ paths, in one commit where possible. It reconciles all stable published GitHub
 releases against exact npm package names and versions, so duplicate/out-of-order
 events and pending-run replacement cannot lose a release update. Expected releases
 from Changesets or manual tag inputs are retried and fail explicitly if unavailable.
-There is no updater concurrency group that can discard a pending release event.
+Reconciliation does not depend on any single event's payload.
 
 The writer reads both manifests from current `main`, creates a tree based on that
 commit, and updates the ref without force. A concurrent change causes up to five
 attempts, each recomputing from current manifests, including human retirement.
 No-op reruns create no commit. Failure prevents the dependent build/deployment.
 The build uses a fresh current-main checkout with read-only repository permissions
-and no App token. Only deployment has Pages/id-token write permissions, serialized
-by the `github-pages` concurrency group; it skips artifacts whose source SHA is no
-longer current `main`. Every newer main push schedules its own fresh build.
+and no App token. The entire promotion/build/deployment workflow is serialized
+by the `api-documentation-main` concurrency group, without cancelling a running
+publication. Only deployment has Pages/id-token write permissions. Artifacts are
+unique to the run and attempt, and deployment skips artifacts whose source SHA is
+no longer current `main`. A main push does not schedule a replacement publication:
+if the stale-snapshot warning appears, manually run **rebuild** on **main** after
+the branch settles (or **reconcile** if release promotion also needs recovery).
+GitHub concurrency may replace a pending run; each reconcile run scans all stable
+releases so a replaced release event is not the only evidence for promotion.
 
 #### Organization App setup
 
@@ -233,9 +251,10 @@ release workflow. Its publication outputs therefore drive the update and deploy
 explicitly in the same workflow. When Changesets publishes both packages, both
 indexes update before a complete-site build and deployment. A separately published
 stable web or node GitHub release
-dispatches the release workflow on `main`, passing the exact tag through the
-`docs-release-tag` input. The tag-triggered job only dispatches; it does not use
-the `github-pages` environment. Promotion and deployment run exclusively with
+dispatches the documentation workflow on `main` in **reconcile** mode, passing the
+exact tag through the `docs-release-tag` input. The tag-triggered job only
+dispatches; it does not use the `github-pages` environment. Promotion and
+deployment run exclusively with
 `refs/heads/main`, satisfying the environment's main-only deployment policy.
 `GITHUB_TOKEN` requires `actions: write` for this explicit workflow dispatch,
 which can trigger a workflow even though ordinary token-created release events
@@ -243,16 +262,20 @@ cannot. Dispatch failures fail visibly; the main-branch run re-verifies GitHub
 and npm publication before changing the index. Manual docs rebuilds must also
 target `main`.
 
-The dispatched tag selects only its own package's index; node events cannot
-change the web index, and web events cannot change the node index. Unsupported
-package tags and invalid or prerelease dispatch inputs fail validation. Prereleases
-are not automatically added.
+The dispatched tag requires verification of its own package's release; full
+reconciliation can also recover other verified stable publications. Web and Node
+retain independent manifests and defaults. Unsupported package tags and invalid
+or prerelease dispatch inputs fail validation. Prereleases are not automatically
+added.
 App manifest pushes can trigger workflows, unlike ordinary `GITHUB_TOKEN` pushes.
 The release workflow checks changed paths and skips Changesets for docs-only
 pushes, preventing another package-publication cycle. Changeset and package changes
 retain normal publication behavior. Prerelease docs rebuilds after Changesets
 publication and manual docs-only/native-binary rebuild behavior are preserved.
-Manual native-binary rebuild inputs do not promote npm documentation versions.
+The **Release** workflow's existing docs-only manual path (empty `version`) is
+also a manifest-only rebuild unless an exact `docs-release-tag` is supplied for
+reconciliation. Manual native-binary rebuild inputs do not promote npm
+documentation versions.
 The automation does not modify release tags or bypass branch protection.
 
 For unversioned web-only source documentation, run `pnpm build:docs` from
