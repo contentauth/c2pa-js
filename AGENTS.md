@@ -68,7 +68,7 @@ Other library project names: `c2pa-web`, `c2pa-node`, `c2pa-wasm`, `c2pa-types`.
 
 Run from the repository root unless noted. Use `pnpm exec nx`; no global Nx required.
 
-- Use `packageManager` in [package.json](./package.json) (pnpm 10.15.0). No npm/yarn lockfiles.
+- Use `packageManager` in [package.json](./package.json) (pnpm 10.16.1). No npm/yarn lockfiles.
 - Use a patched Node release from [prerequisites](./docs/project-contributions.md#prerequisites), not just the package engine range. Main CI uses Node 24.
 - Source builds require the [workspace Rust minimum](./Cargo.toml), Clippy, `wasm32-unknown-unknown`, and [WASM prerequisites](./packages/c2pa-wasm/README.md#prerequisites).
 - Install `wasm-pack`; match `wasm-bindgen-cli` to resolved `wasm-bindgen` in [Cargo.lock](./Cargo.lock).
