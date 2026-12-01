@@ -210,7 +210,7 @@ The promotion job installs no project dependencies and runs no documentation
 generation. Its repository-scoped GitHub App token writes only the two manifest
 paths, in one commit where possible. It reconciles all stable published GitHub
 releases against exact npm package names and versions, so duplicate/out-of-order
-events and pending-run replacement cannot lose a release update. Expected releases
+events remain safe to reconcile. Expected releases
 from Changesets or manual tag inputs are retried and fail explicitly if unavailable.
 Reconciliation does not depend on any single event's payload.
 
@@ -221,13 +221,18 @@ No-op reruns create no commit. Failure prevents the dependent build/deployment.
 The build uses a fresh current-main checkout with read-only repository permissions
 and no App token. The entire promotion/build/deployment workflow is serialized
 by the `api-documentation-main` concurrency group, without cancelling a running
-publication. Only deployment has Pages/id-token write permissions. Artifacts are
+publication. Its `queue: max` retains up to 100 pending runs rather than replacing
+them, so a manual rebuild cannot discard a queued release reconciliation.
+Only deployment has Pages/id-token write permissions. Artifacts are
 unique to the run and attempt, and deployment skips artifacts whose source SHA is
 no longer current `main`. A main push does not schedule a replacement publication:
 if the stale-snapshot warning appears, manually run **rebuild** on **main** after
 the branch settles (or **reconcile** if release promotion also needs recovery).
-GitHub concurrency may replace a pending run; each reconcile run scans all stable
-releases so a replaced release event is not the only evidence for promotion.
+GitHub processes runs in the order they start waiting on the concurrency group,
+which may differ from dispatch order. If the 100-run pending queue is full,
+additional runs are cancelled; manually run **reconcile** on **main** once there
+is capacity to recover any rejected release run. Each reconcile run scans all
+stable releases rather than relying solely on its triggering release.
 
 #### Organization App setup
 

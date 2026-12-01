@@ -330,6 +330,62 @@ test('docs routing permits credential-free rebuilds but blocks failed promotion,
   }
 });
 
+test('mixed rebuild and release queues retain promotions behind a running publication', async () => {
+  const docs = await readFile(
+    new URL('.github/workflows/docs.yml', ROOT),
+    'utf8'
+  );
+  const concurrency = docs.match(/^concurrency:\n((?: {2}.+\n)+)/m)?.[1];
+  assert.ok(concurrency, 'the entire publishing workflow shares one queue');
+  assert.match(concurrency, /^ {2}cancel-in-progress: false$/m);
+  const queue = concurrency.match(/^ {2}queue: (\w+)$/m)?.[1] || 'single';
+  const promote = docs
+    .split('  promote:\n')[1]
+    .match(/^ {4}if: \|\n((?: {6}.+\n)+)/m)?.[1];
+  assert.ok(promote);
+
+  const release = { id: 'release', inputs: { reconcile: true } };
+  const rebuild = { id: 'rebuild', inputs: { mode: 'rebuild' } };
+  const recovery = { id: 'recovery', inputs: { mode: 'reconcile' } };
+  for (const arrivals of [
+    [release, rebuild],
+    [rebuild, release],
+    [release, recovery, rebuild]
+  ]) {
+    // Model GitHub's documented pending queue while a publication holds the lock.
+    const pending = [];
+    for (const run of arrivals) {
+      if (queue === 'single') pending.splice(0);
+      pending.push(run);
+    }
+    assert.deepEqual(
+      pending.map((run) => run.id),
+      arrivals.map((run) => run.id),
+      'later rebuilds must not replace pending promotions'
+    );
+    const fake = fakeGitHub();
+    const promoted = [];
+    for (const run of pending) {
+      if (
+        vm.runInNewContext(promote, {
+          github: { ref: 'refs/heads/main' },
+          inputs: run.inputs
+        })
+      ) {
+        promoted.push(run.id);
+        await persistVersions(fake.api, { web: ['0.17.0'] });
+      }
+    }
+    assert.deepEqual(
+      promoted,
+      arrivals.filter((run) => run !== rebuild).map((run) => run.id)
+    );
+    assert.equal(fake.configs.web.versions[0], '0.17.0');
+    assert.deepEqual(fake.configs.node, initial);
+  }
+  assert.equal(queue, 'max', "use GitHub's supported non-replacing queue");
+});
+
 test('manifest-only rebuilds reject tag promotion inputs without requesting App credentials', async () => {
   const docs = await readFile(
     new URL('.github/workflows/docs.yml', ROOT),
