@@ -66,13 +66,26 @@ This step is asynchronous, and can throw if a trust-anchor URL fails to resolve.
 
 #### Trust-resource fetching
 
-Concurrent trust-resource fetches using the global `fetch`, the same URL, and the same effective fetch policy share one pending request across settings resolutions. Entries are removed after success or failure; completed responses are not cached. Reusing a successfully resolved `Context` still reuses its memoized settings.
+`fetchTrustResource(url: string, options?: TrustFetchOptions): Promise<string>` exposes the same bounded transport used by `Context` for callers that need their own trust-resource content policy:
+
+```typescript
+import { fetchTrustResource } from '@contentauth/c2pa-utilities';
+
+const text = await fetchTrustResource('https://example.com/anchors.pem', {
+  requireHttps: true,
+  maxRetries: 1
+});
+```
+
+The helper returns raw downloaded text, including empty content, without certificate validation or bundled fallbacks. Callers own certificate validation, empty-list policy, fallback decisions, and the trust scope in which the result is used. In contrast, `resolveTrustSettings` requires a PEM certificate marker for fetched `trustAnchors` and `userAnchors`. Malformed URLs and invalid numeric options throw synchronously; transport, timeout, cancellation, HTTPS-policy and size-limit failures reject the promise.
+
+Concurrent trust-resource fetches using the global `fetch`, the same URL, and the same effective fetch policy share one pending request across direct helper calls and settings resolutions. Entries are removed after success or failure; completed responses are not cached. Reusing a successfully resolved `Context` still reuses its memoized settings.
 
 Custom `fetch` implementations are not deduplicated because a wrapper can change its request context (such as authentication headers) without changing its function identity.
 
 Each trust-resource fetch has a fixed 30-second deadline covering network requests, retry delays, and response-body consumption. A timeout rejects with a `TimeoutError`, aborts the request and any pending retry delay, and rejects all waiting resolutions without substituting trust data. A later resolution can attempt a new fetch even if a custom implementation ignores cancellation.
 
-Set `ContextOptions.trustFetch` using the third `Context` constructor argument to configure trust fetching. `context.toJson(options)` overrides those defaults for that resolution; `resolveSettings(settings, options)` accepts the same options directly. In addition to the fetch policy options described below:
+Set `ContextOptions.trustFetch` using the third `Context` constructor argument to configure trust fetching. `context.toJson(options)` overrides those defaults for that resolution; `resolveSettings(settings, options)` and `fetchTrustResource(url, options)` accept the same options directly. In addition to the fetch policy options described below:
 
 - `deduplicateInFlight` defaults to `true`; set it to `false` to make independent global-fetch requests.
 - `requireHttps` defaults to `false` for compatibility; set it to `true` to reject non-HTTPS trust-resource URLs and all redirects. Fetch's `redirect: 'error'` mode prevents contacting an HTTP redirect target. HTTPS redirects are also rejected, since browser Fetch does not expose cross-origin manual redirect destinations for validation. Custom fetch implementations must honor this redirect mode.
