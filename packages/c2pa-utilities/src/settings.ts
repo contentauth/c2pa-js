@@ -525,7 +525,7 @@ function getTrustFetchKey(url: string, options?: TrustFetchOptions): string {
  * bounded transport as {@link Context}'s trust-resource resolution.
  *
  * Applies {@link TrustFetchOptions}' retry, response-size, cancellation and HTTPS
- * policies. A fixed 30-second deadline covers requests, retry delays and body
+ * policies. A fixed deadline covers requests, retry delays and body
  * consumption, rejecting with a `TimeoutError` and aborting the operation even if
  * the fetch implementation ignores cancellation.
  *
