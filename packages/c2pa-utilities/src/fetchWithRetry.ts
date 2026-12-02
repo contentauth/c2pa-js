@@ -140,7 +140,8 @@ export function validateFetchWithRetryOptions(
 }
 
 /**
- * Options for resolving trust-resource URLs in a {@link Context}.
+ * Options for {@link fetchTrustResource} and resolving trust-resource URLs in a
+ * {@link Context}.
  *
  * In-flight request sharing is enabled by default. Completed responses are not cached.
  * HTTP URLs remain accepted by default for compatibility; set `requireHttps` to reject them

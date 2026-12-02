@@ -19,6 +19,7 @@ import {
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { Context } from './context.js';
+import { fetchTrustResource } from './index.js';
 import {
   resolveSettings,
   createTrustSettings,
@@ -426,27 +427,26 @@ describe('withDefaultSettings', () => {
   });
 });
 
-describe('trust settings in-flight requests', () => {
+describe('fetchTrustResource', () => {
   const url = 'https://example.com/trust-anchors.pem';
   const pem = '-----BEGIN CERTIFICATE-----\nanchor\n-----END CERTIFICATE-----';
 
-  it('shares concurrent fetches across settings resolutions without caching completed responses', async () => {
+  it('shares concurrent fetches with Context without caching completed responses', async () => {
     const fetch = vi.fn(async () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
       return new Response(pem);
     });
     vi.stubGlobal('fetch', fetch);
-    const resolve = () =>
-      resolveSettings({ trust: { trustAnchors: url } });
-
-    const [first, second] = await Promise.all([resolve(), resolve()]);
+    const [text, settingsJson] = await Promise.all([
+      fetchTrustResource(url),
+      new Context({ trust: { trustAnchors: url } }).toJson()
+    ]);
 
     expect(fetch).toHaveBeenCalledOnce();
-    for (const settingsJson of [first, second]) {
-      expect(JSON.parse(settingsJson).trust.anchors[0].trust_anchors).toBe(pem);
-    }
+    expect(text).toBe(pem);
+    expect(JSON.parse(settingsJson).trust.anchors[0].trust_anchors).toBe(pem);
 
-    await resolve();
+    await fetchTrustResource(url);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
@@ -460,13 +460,13 @@ describe('trust settings in-flight requests', () => {
       return new Response(pem);
     });
     const resolve = () =>
-      resolveSettings({ trust: { trustAnchors: url } }, { maxRetries: 0 });
+      fetchTrustResource(url, { maxRetries: 0 });
 
-    await expect(resolve()).rejects.toThrow('Failed to resolve trust settings');
-    const settingsJson = await resolve();
+    await expect(resolve()).rejects.toThrow('network down');
+    const text = await resolve();
 
     expect(requestCount).toBe(2);
-    expect(JSON.parse(settingsJson).trust.anchors[0].trust_anchors).toBe(pem);
+    expect(text).toBe(pem);
   });
 
   it.each(['request', 'body'])(
@@ -487,7 +487,7 @@ describe('trust settings in-flight requests', () => {
       vi.useFakeTimers();
       try {
         const resolve = () =>
-          resolveSettings({ trust: { trustAnchors: url } }, { maxRetries: 0 });
+          fetchTrustResource(url, { maxRetries: 0 });
         const first = resolve();
         const second = resolve();
         const failures = Promise.all([
@@ -503,7 +503,7 @@ describe('trust settings in-flight requests', () => {
         expect(signal?.aborted).toBe(true);
 
         const recovered = await resolve();
-        expect(JSON.parse(recovered).trust.anchors[0].trust_anchors).toBe(pem);
+        expect(recovered).toBe(pem);
         expect(fetch).toHaveBeenCalledTimes(2);
         expect(vi.getTimerCount()).toBe(0);
       } finally {
@@ -527,21 +527,19 @@ describe('trust settings in-flight requests', () => {
     vi.stubGlobal('fetch', fetch);
     vi.useFakeTimers();
     try {
-      const resolve = () =>
-        resolveSettings({ trust: { trustAnchors: url } });
+      const resolve = () => fetchTrustResource(url);
       const failure = resolve().catch((error: unknown) => error);
 
       await vi.advanceTimersByTimeAsync(30_000);
 
       expect(await failure).toMatchObject({
-        name: 'TimeoutError',
-        cause: expect.objectContaining({ name: 'TimeoutError' })
+        name: 'TimeoutError'
       });
       expect(fetch).toHaveBeenCalledTimes(2);
       expect(vi.getTimerCount()).toBe(0);
 
       const recovered = await resolve();
-      expect(JSON.parse(recovered).trust.anchors[0].trust_anchors).toBe(pem);
+      expect(recovered).toBe(pem);
       expect(fetch).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
@@ -558,7 +556,7 @@ describe('trust settings in-flight requests', () => {
       );
     });
     const resolve = () =>
-      resolveSettings({ trust: { trustAnchors: url } }, { fetch });
+      fetchTrustResource(url, { fetch });
 
     const first = resolve();
     tenant = 'second';
@@ -566,12 +564,8 @@ describe('trust settings in-flight requests', () => {
     const results = await Promise.all([first, second]);
 
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(results[0]).trust.anchors[0].trust_anchors).toContain(
-      '\nfirst\n'
-    );
-    expect(JSON.parse(results[1]).trust.anchors[0].trust_anchors).toContain(
-      '\nsecond\n'
-    );
+    expect(results[0]).toContain('\nfirst\n');
+    expect(results[1]).toContain('\nsecond\n');
   });
 
   it('rejects invalid policies rather than sharing a default-policy request', async () => {
@@ -580,10 +574,10 @@ describe('trust settings in-flight requests', () => {
       return new Response(pem);
     });
     vi.stubGlobal('fetch', fetch);
-    const pending = resolveSettings({ trust: { trustAnchors: url } });
-    await expect(
-      resolveSettings({ trust: { trustAnchors: url } }, { maxRetries: NaN })
-    ).rejects.toThrow('maxRetries');
+    const pending = fetchTrustResource(url);
+    expect(() => fetchTrustResource(url, { maxRetries: NaN })).toThrow(
+      'maxRetries'
+    );
     await pending;
     expect(fetch).toHaveBeenCalledOnce();
   });
@@ -595,8 +589,8 @@ describe('trust settings in-flight requests', () => {
     });
     vi.stubGlobal('fetch', fetch);
     await Promise.all([
-      resolveSettings({ trust: { trustAnchors: url } }, { maxRetries: 0 }),
-      resolveSettings({ trust: { trustAnchors: url } }, { maxRetries: 1 })
+      fetchTrustResource(url, { maxRetries: 0 }),
+      fetchTrustResource(url, { maxRetries: 1 })
     ]);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
@@ -605,15 +599,99 @@ describe('trust settings in-flight requests', () => {
     const firstFetch = vi.fn(async () => new Response(pem));
     const secondFetch = vi.fn(async () => new Response(pem));
     vi.stubGlobal('fetch', firstFetch);
-    const first = resolveSettings({ trust: { trustAnchors: url } });
+    const first = fetchTrustResource(url);
     vi.stubGlobal('fetch', secondFetch);
     await Promise.all([
       first,
-      resolveSettings({ trust: { trustAnchors: url } })
+      fetchTrustResource(url)
     ]);
     expect(firstFetch).toHaveBeenCalledOnce();
     expect(secondFetch).toHaveBeenCalledOnce();
   });
+
+  it.each(['', ' \nraw trust configuration\n'])(
+    'returns raw content %j without PEM validation',
+    async (text) => {
+      const fetch = vi.fn(async () => new Response(text));
+
+      await expect(fetchTrustResource(url, { fetch })).resolves.toBe(text);
+    }
+  );
+
+  it('enforces response size limits for raw content, including zero', async () => {
+    const fetch = vi.fn(async () => new Response('raw'));
+
+    await expect(
+      fetchTrustResource(url, { fetch, maxResponseBytes: 2 })
+    ).rejects.toThrow('Max size is 2 bytes');
+    await expect(
+      fetchTrustResource(url, { fetch, maxResponseBytes: 0 })
+    ).rejects.toThrow('Max size is 0 bytes');
+    await expect(
+      fetchTrustResource(url, { fetch, maxResponseBytes: 3 })
+    ).resolves.toBe('raw');
+    await expect(
+      fetchTrustResource(url, {
+        fetch: async () => new Response(''),
+        maxResponseBytes: 0
+      })
+    ).resolves.toBe('');
+  });
+
+  it('rejects malformed URLs and enforces HTTPS before fetching', async () => {
+    const fetch = vi.fn(async () => new Response(pem));
+
+    expect(() => fetchTrustResource('not a URL', { fetch })).toThrow();
+    await expect(
+      fetchTrustResource('http://example.com/anchors.pem', {
+        fetch,
+        requireHttps: true
+      })
+    ).rejects.toThrow('Trust resource URL must use HTTPS');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['before', 'during'])(
+    'propagates caller cancellation %s a non-cooperative custom fetch and cleans up',
+    async (phase) => {
+      const controller = new AbortController();
+      const reason = new Error('caller cancelled');
+      const removeListener = vi.spyOn(controller.signal, 'removeEventListener');
+      let requestSignal: AbortSignal | null | undefined;
+      const fetch = vi.fn((_input: string, init?: RequestInit) => {
+        requestSignal = init?.signal;
+        return new Promise<Response>(() => undefined);
+      });
+
+      vi.useFakeTimers();
+      try {
+        if (phase === 'before') {
+          controller.abort(reason);
+        }
+
+        const failure = expect(
+          fetchTrustResource(url, { fetch, signal: controller.signal })
+        ).rejects.toBe(reason);
+
+        controller.abort(reason);
+        await failure;
+
+        if (phase === 'before') {
+          expect(fetch).not.toHaveBeenCalled();
+        } else {
+          expect(fetch).toHaveBeenCalledOnce();
+          expect(requestSignal?.aborted).toBe(true);
+          expect(removeListener).toHaveBeenCalledWith(
+            'abort',
+            expect.any(Function)
+          );
+        }
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
 });
 
 describe('createTrustSettings / createCawgTrustSettings / createVerifySettings', () => {

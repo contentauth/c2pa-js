@@ -520,7 +520,30 @@ function getTrustFetchKey(url: string, options?: TrustFetchOptions): string {
   return JSON.stringify([url, ...fetchPolicy]);
 }
 
-function fetchTrustSetting(
+/**
+ * Downloads a trust resource as raw text, including empty content, using the same
+ * bounded transport as {@link Context}'s trust-resource resolution.
+ *
+ * Applies {@link TrustFetchOptions}' retry, response-size, cancellation and HTTPS
+ * policies. A fixed deadline covers requests, retry delays and body
+ * consumption, rejecting with a `TimeoutError` and aborting the operation even if
+ * the fetch implementation ignores cancellation.
+ *
+ * Concurrent calls with the same URL and effective policy share a pending request
+ * when using global fetch. Custom fetch implementations are always isolated.
+ * Completed responses are not cached.
+ *
+ * No certificate/content validation or fallback is performed. Callers decide
+ * whether empty content is valid, how to validate certificates, and whether to
+ * substitute fallback data. {@link resolveTrustSettings} adds its own PEM checks.
+ *
+ * @param url Resource URL. Must be HTTPS when `requireHttps` is enabled.
+ * @param options Optional trust-resource fetch policy.
+ * @returns The downloaded text, unchanged.
+ * @throws Synchronously for a malformed URL or invalid numeric fetch options.
+ * Fetch, timeout, cancellation and response-size failures reject the promise.
+ */
+export function fetchTrustResource(
   url: string,
   options?: TrustFetchOptions
 ): Promise<string> {
@@ -650,7 +673,7 @@ export async function resolveTrustSettings(
               throw new Error('Expected a string value for array item');
             }
 
-            const text = await fetchTrustSetting(val, options);
+            const text = await fetchTrustResource(val, options);
 
             if (shouldValidateKey(key) && !containsCerts(text)) {
               throw new Error(`Error parsing PEM file at: ${val}`);
@@ -663,7 +686,7 @@ export async function resolveTrustSettings(
           const combined = result.join('');
           settings[key as TrustAnchorKey] = combined;
         } else if (val && typeof val === 'string' && isUrl(val)) {
-          const text = await fetchTrustSetting(val, options);
+          const text = await fetchTrustResource(val, options);
 
           if (shouldValidateKey(key) && !containsCerts(text)) {
             throw new Error(`Error parsing PEM file at: ${val}`);
