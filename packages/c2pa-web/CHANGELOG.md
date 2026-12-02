@@ -1,5 +1,15 @@
 # @contentauth/c2pa-web
 
+## 0.17.3
+
+### Patch Changes
+
+- 9572a42: chore: Bump c2pa-rs version to v0.92.4
+- Updated dependencies [b97a0bc]
+- Updated dependencies [9572a42]
+  - @contentauth/c2pa-utilities@0.5.3
+  - @contentauth/c2pa-wasm@0.15.3
+
 ## 0.17.2
 
 ### Patch Changes

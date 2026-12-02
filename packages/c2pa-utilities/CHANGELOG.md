@@ -1,5 +1,11 @@
 # @contentauth/c2pa-utilities
 
+## 0.5.3
+
+### Patch Changes
+
+- b97a0bc: Export `fetchTrustResource` to download raw trust-resource text using Context's existing deadline, retry, size-limit, cancellation, and in-flight deduplication policies. Empty content is preserved; certificate validation and fallback decisions remain with callers.
+
 ## 0.5.2
 
 ### Patch Changes
