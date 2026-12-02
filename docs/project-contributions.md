@@ -27,7 +27,7 @@ See [TLS trust stores](../README.md#tls-trust-stores) for runtime security consi
 Install `pnpm` and the Nx CLI globally:
 
 ```sh
-npm install -g pnpm
+npm install -g pnpm@10.34.9
 npm install -g nx
 ```
 

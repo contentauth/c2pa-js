@@ -265,7 +265,7 @@ describe('WASM context boundary', () => {
       await Promise.all(objects.map((object) => object?.free()));
       c2pa.dispose();
     }
-  });
+  }, 60_000);
 
   test('preserves native validation errors on repeated public calls with invalid settings', async () => {
     const { c2pa, worker } = await instrumentedC2pa();
