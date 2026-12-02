@@ -231,7 +231,6 @@ describe('WASM context boundary', () => {
     }
   });
 
-  // Forty real WASM constructions can exceed the default timeout on shared CI runners.
   test('keeps more than 16 concurrent Reader/Builder constructions alive across eviction', async () => {
     const { c2pa, worker } = await instrumentedC2pa();
     const blob = await getBlobForAsset(signedJpeg);
@@ -266,7 +265,7 @@ describe('WASM context boundary', () => {
       await Promise.all(objects.map((object) => object?.free()));
       c2pa.dispose();
     }
-  }, 60000);
+  }, 60_000);
 
   test('preserves native validation errors on repeated public calls with invalid settings', async () => {
     const { c2pa, worker } = await instrumentedC2pa();
