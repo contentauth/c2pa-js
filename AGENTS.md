@@ -11,10 +11,19 @@ This guide applies repository-wide. Follow package conventions; Node and browser
 
 ## Package workflow guides
 
-Use the guide for the package involved:
-[web](./packages/c2pa-web/AI_WORKFLOW.md) or
-[Node](./packages/c2pa-node/AI_WORKFLOW.md). When a change affects both, including
-shared utilities or generated types, read the relevant sections of both.
+Before starting work, read the relevant sections of the package's `AI_WORKFLOW.md`,
+selected by what the task uses or changes:
+
+- Browser usage, `c2pa-web`, or `c2pa-wasm`: read the
+  [web workflow](./packages/c2pa-web/AI_WORKFLOW.md).
+- Node.js usage or `c2pa-node`, including its native bindings: read the
+  [Node workflow](./packages/c2pa-node/AI_WORKFLOW.md).
+- Shared utilities, generated types, or other work affecting both packages: read
+  the relevant sections of both workflows.
+- Examples, tests, build tooling, or documentation: follow the workflow for each
+  package used or affected, not just the directory containing the changed file.
+
+Use the task table below to select sections; unrelated sections need not be read.
 
 | Task                                                    | Web guide                                                                                                 | Node guide                                                                                                 |
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
