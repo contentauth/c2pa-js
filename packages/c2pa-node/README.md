@@ -158,6 +158,12 @@ The shared native context also owns cancellation/progress state, although Node d
 
 The `Builder` class is the main component for creating and signing C2PA manifests. It provides methods to add assertions, resources, and ingredients to manifests, and handles the signing process. Use the `Signer` class to sign the manifests. Refer to the [Rust SDK](https://github.com/contentauth/c2pa-rs) for the list of settings and their effects.
 
+Use `await builder.removeAssertions('org.example.note')` to remove every assertion with that exact label from the current builder definition. To keep an assertion and change only its data, use `builder.updateAssertion(label, transform)`. Both operations edit the builder in place and do not redact assertions in ingredient manifests.
+
+Use `const output = await builder.derive()` to create an independent output builder before editing its assertions. It restores an in-memory working-store archive with the same effective context, intent, remote URL, embed flag, timestamp manifest labels, and resource base path (if set). Current Node APIs do not expose setters for the timestamp labels or resource base path. The source builder is unchanged, and the derived builder stays in the same Node runtime.
+
+Derivation is an archive round trip, so the restored definition can differ from the live definition and unused resources are omitted. Derivation can fail if the builder cannot be archived or restored.
+
 ```javascript
 import { Builder, Context } from '@contentauth/c2pa-node';
 

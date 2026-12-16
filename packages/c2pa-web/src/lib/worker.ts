@@ -174,6 +174,9 @@ rx(
         builderMap.add(WasmBuilder.fromArchiveWithContext(archive, handle))
       );
     },
+    builder_derive(builderId) {
+      return builderMap.add(builderMap.get(builderId).derive());
+    },
     builder_setIntent(builderId, intent) {
       const builder = builderMap.get(builderId);
       builder.setIntent(intent);
@@ -185,6 +188,10 @@ rx(
     builder_addAssertion(builderId, label, data) {
       const builder = builderMap.get(builderId);
       builder.addAssertion(label, data);
+    },
+    builder_removeAssertions(builderId, label) {
+      const builder = builderMap.get(builderId);
+      builder.removeAssertions(label);
     },
     builder_updateAssertionsAt(builderId, label, data) {
       const builder = builderMap.get(builderId);

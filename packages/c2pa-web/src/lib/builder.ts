@@ -202,6 +202,19 @@ export class Builder {
   }
 
   /**
+   * Restores an independent builder from this builder's working-store archive.
+   * Shares the effective Context and carries over intent and export options.
+   * Only state represented in the working store is restored; unused resources are omitted.
+   */
+  async derive(): Promise<Builder> {
+    const worker = this.#worker;
+    const id = await worker.tx.builder_derive(this.#id);
+    const builder = new Builder(worker, id);
+    registry.register(builder, { worker, id }, builder);
+    return builder;
+  }
+
+  /**
    * Sets the builder "intent."
    *
    * @todo Additional documentation coming soon.
@@ -229,6 +242,18 @@ export class Builder {
    */
   async addAssertion(label: string, data: unknown): Promise<void> {
     await this.#worker.tx.builder_addAssertion(this.#id, label, data);
+  }
+
+  /**
+   * Removes every assertion with the exact label from this builder's manifest definition.
+   * A missing label is a no-op. Use {@link updateAssertion} to edit an assertion's data instead.
+   * This does not redact assertions in ingredient manifests or suppress assertions generated at signing.
+   */
+  async removeAssertions(label: string): Promise<void> {
+    if (typeof label !== 'string') {
+      throw new TypeError('Expected an assertion label string');
+    }
+    await this.#worker.tx.builder_removeAssertions(this.#id, label);
   }
 
   /**

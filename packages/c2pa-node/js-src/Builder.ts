@@ -124,6 +124,15 @@ export class Builder implements BuilderInterface {
     );
   }
 
+  /**
+   * Removes every assertion with the exact label from this builder's manifest definition.
+   * A missing label is a no-op. Use {@link updateAssertion} to edit an assertion's data instead.
+   * This does not redact assertions in ingredient manifests or suppress assertions generated at signing.
+   */
+  async removeAssertions(label: string): Promise<void> {
+    await getNeonBinary().builderRemoveAssertions.call(this.builder, label);
+  }
+
   async addResource(uri: string, resource: SourceAsset): Promise<void> {
     return getNeonBinary().builderAddResource.call(this.builder, uri, resource);
   }
@@ -170,6 +179,15 @@ export class Builder implements BuilderInterface {
     return new Builder(
       await getNeonBinary().builderFromArchive(asset, settings),
     );
+  }
+
+  /**
+   * Restores an independent builder from this builder's working-store archive.
+   * Shares the effective Context and carries over intent and export options.
+   * Only state represented in the working store is restored; unused resources are omitted.
+   */
+  async derive(): Promise<Builder> {
+    return new Builder(await getNeonBinary().builderDerive.call(this.builder));
   }
 
   sign(

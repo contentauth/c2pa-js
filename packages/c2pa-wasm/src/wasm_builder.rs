@@ -8,7 +8,7 @@
 use std::io::Cursor;
 
 use c2pa::{
-    Builder, BuilderIntent, Ingredient,
+    Builder, BuilderIntent, Ingredient, Reader,
     assertions::{Action, Actions, C2paReason},
 };
 use js_sys::{JsString, Uint8Array};
@@ -31,6 +31,41 @@ use crate::{
 pub struct WasmBuilder {
     builder: Builder,
     serializer: Serializer,
+}
+
+fn derive_from_working_store(source: &Builder) -> c2pa::Result<Builder> {
+    let mut archive = Cursor::new(Vec::new());
+    source.to_archive(&mut archive)?;
+
+    let reader =
+        Reader::from_shared_context(source.context()).with_stream("application/c2pa", archive)?;
+    // Archive restoration retains the claim thumbnail reference but not its resource store.
+    let thumbnail = reader
+        .active_manifest()
+        .and_then(|manifest| manifest.thumbnail_ref())
+        .map(|reference| {
+            let mut bytes = Cursor::new(Vec::new());
+            reader.resource_to_stream(&reference.identifier, &mut bytes)?;
+            bytes.set_position(0);
+            Ok::<_, c2pa::Error>((reference.format.clone(), bytes))
+        })
+        .transpose()?;
+
+    let mut derived = reader.into_builder()?;
+    if let Some((format, mut bytes)) = thumbnail {
+        derived.set_thumbnail(format, &mut bytes)?;
+    }
+
+    if let Some(intent) = source.intent() {
+        derived.set_intent(intent);
+    }
+
+    derived.remote_url.clone_from(&source.remote_url);
+    derived.no_embed = source.no_embed;
+    derived
+        .timestamp_manifest_labels
+        .clone_from(&source.timestamp_manifest_labels);
+    Ok(derived)
 }
 
 /// Holds the bytes of an asset and manifest.
@@ -130,6 +165,12 @@ impl WasmBuilder {
         Ok(WasmBuilder::from_builder(builder))
     }
 
+    /// Restores an independent builder from the source's working store and copies its export options.
+    pub fn derive(&self) -> Result<WasmBuilder, JsString> {
+        let builder = derive_from_working_store(&self.builder).map_err(WasmError::from)?;
+        Ok(Self::from_builder(builder))
+    }
+
     fn from_builder(builder: Builder) -> WasmBuilder {
         let serializer = Serializer::new().serialize_maps_as_objects(true);
 
@@ -160,6 +201,15 @@ impl WasmBuilder {
             .map_err(WasmError::from)?;
 
         Ok(())
+    }
+
+    /// Removes every assertion with an exact matching label from the manifest definition.
+    #[wasm_bindgen(js_name = removeAssertions)]
+    pub fn remove_assertions(&mut self, label: &str) {
+        self.builder
+            .definition
+            .assertions
+            .retain(|assertion| assertion.label != label);
     }
 
     /// Replaces the data of every assertion with an exact matching label, in positional order.

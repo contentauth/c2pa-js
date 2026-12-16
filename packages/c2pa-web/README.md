@@ -69,6 +69,14 @@ import { createC2pa } from '@contentauth/c2pa-web/inline';
 const c2pa = await createC2pa();
 ```
 
+## Editing builder assertions
+
+Use `await builder.removeAssertions('org.example.note')` to remove every assertion with that exact label from the current builder definition. To keep an assertion and change only its data, use `await builder.updateAssertion(label, transform)`. Both operations edit the builder in place and do not redact assertions in ingredient manifests.
+
+Use `const output = await builder.derive()` to create an independent output builder before editing its assertions. It restores an in-memory working-store archive with the same effective context, intent, remote URL, embed flag, and timestamp manifest labels. The Web API does not expose a timestamp-label setter or use a filesystem resource base path. The source builder is unchanged, and the derived builder stays in the same SDK worker. Call `await output.free()` when done.
+
+Derivation is an archive round trip, so the restored definition can differ from the live definition and unused resources are omitted. Derivation can fail if the builder cannot be archived or restored.
+
 ## Configuring behavior with `Context`
 
 `createC2pa` sets up the worker and Wasm binary; `Reader` and `Builder`'s creation methods each accept an optional `Context` (see [`c2pa-utilities`'s README](../c2pa-utilities/README.md#context-and-settings) for the full API) directly, so the same running worker can create as many `Reader`s/`Builder`s as needed, each configured independently:
