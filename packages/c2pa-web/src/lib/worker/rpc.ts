@@ -71,6 +71,8 @@ const { createTx, rx } = channel<{
     context: WorkerContext
   ) => Promise<WorkerContextResult>;
 
+  builder_derive: (builderId: number) => number;
+
   // Builder methods
   builder_setIntent: (builderId: number, intent: BuilderIntent) => void;
   builder_addAction: (builderId: number, action: Action) => void;
@@ -79,6 +81,7 @@ const { createTx, rx } = channel<{
     label: string,
     data: unknown,
   ) => void;
+  builder_removeAssertions: (builderId: number, label: string) => void;
   builder_updateAssertionsAt: (
     builderId: number,
     label: string,

@@ -45,6 +45,10 @@ fn main(mut cx: ModuleContext) -> NeonResult<()> {
         neon_builder::NeonBuilder::add_assertion,
     )?;
     cx.export_function(
+        "builderRemoveAssertions",
+        neon_builder::NeonBuilder::remove_assertions,
+    )?;
+    cx.export_function(
         "builderAddResource",
         neon_builder::NeonBuilder::add_resource,
     )?;
@@ -65,6 +69,7 @@ fn main(mut cx: ModuleContext) -> NeonResult<()> {
         "builderFromArchive",
         neon_builder::NeonBuilder::from_archive,
     )?;
+    cx.export_function("builderDerive", neon_builder::NeonBuilder::derive)?;
     cx.export_function("builderSign", neon_builder::NeonBuilder::sign)?;
     cx.export_function(
         "builderSignConfigAsync",

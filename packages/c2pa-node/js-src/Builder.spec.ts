@@ -178,6 +178,83 @@ describe("Builder", () => {
     expect(definition.label).toBe("ABCDE");
   });
 
+  it("derives an independent working store with resources, context and deferred edit intent", async () => {
+    const project = await Builder.withJsonAsync({
+      ...manifestDefinition,
+      assertions: [],
+    }, new Context({ verify: { verifyAfterReading: false } }));
+    project.setIntent("edit");
+    await project.addResource("thumbnail.jpg", { buffer: testThumbnail, mimeType: "image/jpeg" });
+    await project.addResource("ingredient-thumb.jpg", { buffer: testThumbnail, mimeType: "image/jpeg" });
+    project.addAssertion("org.test.private", { note: 1 });
+    const reference = { reference: { uri: "https://example.com/public" } };
+    project.addAssertion("c2pa.asset-ref", {
+      references: [reference, { reference: { uri: "https://example.com/private" } }],
+    });
+    const before = project.getManifestDefinition();
+    const derived = await project.derive();
+
+    await derived.removeAssertions("org.test.private");
+    derived.updateAssertion("c2pa.asset-ref", () => ({ references: [reference] }));
+    await derived.addIngredient(JSON.stringify({ title: "Added after derivation", relationship: "componentOf" }), source);
+    const added = derived.getManifestDefinition().ingredients?.find((ingredient) => ingredient.title === "Added after derivation");
+    expect(added?.active_manifest).toBeDefined();
+    expect(added?.validation_results?.activeManifest?.failure ?? []).not.toContainEqual(
+      expect.objectContaining({ code: "signingCredential.untrusted" }),
+    );
+
+    const dest = { path: path.join(tempDir, "derived.jpg") };
+    derived.sign(LocalSigner.newSigner(publicKey, privateKey, "es256"), source, dest);
+    const reader = await Reader.fromAsset(dest);
+    const manifest = reader?.getActive();
+    const thumbnails = [manifest?.thumbnail, manifest?.ingredients?.find((ingredient) => ingredient.title === "Test")?.thumbnail];
+    expect(manifest?.title).toBe(before.title);
+    expect(manifest?.claim_generator_info).toContainEqual(expect.objectContaining({ name: "c2pa_test" }));
+    expect(manifest?.ingredients).toEqual(expect.arrayContaining([
+      expect.objectContaining({ relationship: "parentOf" }),
+      expect.objectContaining({ title: "Test", relationship: "componentOf" }),
+    ]));
+    expect(manifest?.assertions?.filter(isActionsAssertion).flatMap(
+      (assertion) => assertion.data.actions.map((action) => action.action),
+    )).toContain("c2pa.opened");
+    expect(manifest?.assertions?.map((assertion) => assertion.label)).not.toContain("org.test.private");
+    expect(manifest?.assertions).toContainEqual(expect.objectContaining({
+      label: "c2pa.asset-ref", data: { references: [reference] },
+    }));
+    for (const [index, thumbnail] of thumbnails.entries()) {
+      if (!reader || !thumbnail) throw new Error("Expected a restored thumbnail");
+      const thumbnailPath = path.join(tempDir, `derived-thumbnail-${index}.jpg`);
+      await reader.resourceToAsset(thumbnail.identifier, { path: thumbnailPath });
+      expect(await fs.readFile(thumbnailPath)).toEqual(testThumbnail);
+    }
+    expect(project.getManifestDefinition()).toEqual(before);
+  });
+
+  it("derives remote and no-embed options and leaves the source usable after failure", async () => {
+    const project = await Builder.newAsync();
+    const url = "https://example.com/derived.c2pa";
+    project.setIntent("edit");
+    project.setRemoteUrl(url);
+    project.setNoEmbed(true);
+    project.addAssertion("org.test.derived", { note: 1 });
+
+    const derived = await project.derive();
+    const dest: DestinationBufferAsset = { buffer: null };
+    const manifest = derived.sign(LocalSigner.newSigner(publicKey, privateKey, "es256"), source, dest);
+    expect(dest.buffer?.includes(url)).toBe(true);
+    expect(dest.buffer?.includes(manifest)).toBe(false);
+
+    const incomplete = await Builder.withJsonAsync({
+      ...manifestDefinition,
+      ingredients: [],
+    });
+    const before = incomplete.getManifestDefinition();
+    await expect(incomplete.derive()).rejects.toThrow("resource not found");
+    expect(incomplete.getManifestDefinition()).toEqual(before);
+    await incomplete.addResource("thumbnail.jpg", { buffer: testThumbnail, mimeType: "image/jpeg" });
+    await expect(incomplete.derive()).resolves.toBeInstanceOf(Builder);
+  });
+
   describe("Sign and Archive", () => {
     let builder: BuilderInterface;
 
@@ -224,6 +301,77 @@ describe("Builder", () => {
       );
       expect(manifestStore.active_manifest).not.toBeUndefined();
       expect(activeManifest?.title).toBe("Test_Manifest");
+    });
+
+    it("removes exact assertion labels and signs with the remaining references and resources", async () => {
+      const label = "org.test.private";
+      const publicReference = { reference: { uri: "https://example.com/public" } };
+      const privateReference = { reference: { uri: "https://example.com/private" } };
+      builder.addAssertion(label, { note: 1 });
+      builder.addAssertion(`${label}.other`, { note: 2 });
+      builder.addAssertion(label, { note: 3 });
+      builder.addAssertion("c2pa.asset-ref", { references: [publicReference, privateReference] });
+      const before = builder.getManifestDefinition();
+
+      await builder.removeAssertions("org.test.missing");
+      await expect(Reflect.apply(builder.removeAssertions, builder, [null])).rejects.toThrow();
+      expect(builder.getManifestDefinition()).toEqual(before);
+      await builder.removeAssertions(label);
+      expect(builder.getManifestDefinition()).toEqual({
+        ...before,
+        assertions: before.assertions?.filter((assertion) => assertion.label !== label),
+      });
+      builder.updateAssertion("c2pa.asset-ref", () => ({ references: [publicReference] }));
+
+      const dest = { path: path.join(tempDir, "removed-assertions.jpg") };
+      const signer = LocalSigner.newSigner(publicKey, privateKey, "es256");
+      builder.sign(signer, source, dest);
+      const reader = await Reader.fromAsset(dest);
+      const manifest = reader?.getActive();
+      const thumbnail = manifest?.thumbnail;
+      if (!reader || !manifest || !thumbnail) {
+        throw new Error("Expected a signed manifest with a claim thumbnail");
+      }
+      expect(manifest.assertions?.map((assertion) => assertion.label)).not.toContain(label);
+      expect(manifest.assertions).toEqual(expect.arrayContaining([
+        expect.objectContaining({ label: `${label}.other` }),
+        expect.objectContaining({ label: "c2pa.asset-ref", data: { references: [publicReference] } }),
+      ]));
+      expect(manifest.assertions?.filter(isActionsAssertion).flatMap(
+        (assertion) => assertion.data.actions.map((action) => action.action),
+      )).toContain("c2pa.opened");
+      expect(manifest.ingredients).toEqual(expect.arrayContaining([
+        expect.objectContaining({ relationship: "parentOf", title: "c2pa-bindings Test" }),
+        expect.objectContaining({ relationship: "componentOf", title: "Test" }),
+      ]));
+      const thumbnailPath = path.join(tempDir, "removed-assertions-thumbnail.jpg");
+      await reader.resourceToAsset(thumbnail.identifier, { path: thumbnailPath });
+      expect(await fs.readFile(thumbnailPath)).toEqual(testThumbnail);
+
+      const componentThumbnail = manifest.ingredients?.find(
+        (ingredient) => ingredient.relationship === "componentOf",
+      )?.thumbnail;
+      if (!componentThumbnail) {
+        throw new Error("Expected the component ingredient thumbnail");
+      }
+      const componentThumbnailPath = path.join(tempDir, "removed-assertions-component-thumbnail.jpg");
+      await reader.resourceToAsset(componentThumbnail.identifier, { path: componentThumbnailPath });
+      expect(await fs.readFile(componentThumbnailPath)).toEqual(testThumbnail);
+    });
+
+    it("removes exact assertions from a restored archive without editing the live builder", async () => {
+      const label = "org.test.private";
+      builder.addAssertion(label, { note: 1 });
+      const before = builder.getManifestDefinition();
+      const archive = { path: path.join(tempDir, "assertion-edit-archive.c2pa") };
+      await builder.toArchive(archive);
+
+      const restored = await Builder.fromArchive(archive);
+      expect(restored.getManifestDefinition().assertions?.map((assertion) => assertion.label)).toContain(label);
+      await restored.removeAssertions(label);
+
+      expect(restored.getManifestDefinition().assertions?.map((assertion) => assertion.label)).not.toContain(label);
+      expect(builder.getManifestDefinition()).toEqual(before);
     });
 
     it("should add a CBOR assertion, sign, and verify it in the signed manifest", async () => {
