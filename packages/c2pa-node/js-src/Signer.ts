@@ -24,8 +24,15 @@ import type {
 export class LocalSigner implements LocalSignerInterface {
   constructor(private localSigner: NeonLocalSignerHandle) {}
 
-  /** Staple fresh DER OCSP responses in chain order, leaf first.
-   * The caller refreshes responses; reserve size is adjusted automatically. */
+  /**
+   * Create a signer from a certificate chain and private key.
+   *
+   * @param ocspResponses DER-encoded OCSP responses to staple into each signature, in chain
+   * order with the signing certificate first. The reserve size grows to fit them. They are
+   * copied here, so changing the buffers later does not change this signer: to staple fresher
+   * responses (e.g. in a long-lived signing service, before their nextUpdate), fetch them and
+   * create a new signer.
+   */
   static newSigner(
     certificate: Buffer,
     privateKey: Buffer,
