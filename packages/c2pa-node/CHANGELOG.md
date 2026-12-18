@@ -1,5 +1,11 @@
 # @contentauth/c2pa-node
 
+## 0.12.5
+
+### Patch Changes
+
+- cf5b22c: chore: Bump c2pa-rs version to v0.92.9
+
 ## 0.12.4
 
 ### Patch Changes

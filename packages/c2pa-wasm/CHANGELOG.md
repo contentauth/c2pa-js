@@ -1,5 +1,11 @@
 # @contentauth/c2pa-wasm
 
+## 0.15.5
+
+### Patch Changes
+
+- cf5b22c: chore: Bump c2pa-rs version to v0.92.9
+
 ## 0.15.4
 
 ### Patch Changes
