@@ -483,9 +483,9 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "c2pa"
-version = "0.92.4"
+version = "0.92.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08567814f25d53f99d59e6676ddcf3bf35de614470be5dc967647f3f273ecca6"
+checksum = "8a8a5dd340464f0944a8a49e90490529b72b8bf9e34df41b023409cec879343d"
 dependencies = [
  "asn1-rs",
  "async-generic",
@@ -505,6 +505,7 @@ dependencies = [
  "der 0.8.2",
  "ed25519-dalek",
  "extfmt",
+ "flate2",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "getrandom 0.4.3",
