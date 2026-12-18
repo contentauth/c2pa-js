@@ -198,11 +198,11 @@ jobs:
           version="$PUBLISHED_VERSION"
           # publishedPackages reflects what changesets/action *attempted*, not
           # what actually landed on the registry, so verify directly against npm
-          # before releasing artifacts. The registry can take a few seconds to
-          # serve a just-published version, so retry rather than failing on
-          # the first miss (same reasoning as the release-id lookup below).
+          # before releasing artifacts. npm visibility can lag publication by minutes.
+          # Keep this backoff aligned with publishedVersions in
+          # scripts/persist-api-docs-versions.mjs (12m35s total sleep).
           found=false
-          delays=(5 10 20 30 50 70)
+          delays=(5 10 20 40 80 120 120 120 120 120)
           attempt=1
           total_attempts=$(( ${#delays[@]} + 1 ))
           while true; do

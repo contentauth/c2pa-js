@@ -65,7 +65,12 @@ export async function publishedVersions(
       throw new Error('Expected exact stable web or node documentation release tags.');
     }
   }
-  for (let attempt = 0; attempt < 7; attempt++) {
+  // Keep aligned with native npm verification in .github/workflows/release.yml.
+  const delays = [
+    5000, 10000, 20000, 40000, 80000,
+    120000, 120000, 120000, 120000, 120000
+  ];
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
     const releases = [];
     for (let page = 1; ; page++) {
       const entries = await api(`releases?per_page=100&page=${page}`);
@@ -104,7 +109,7 @@ export async function publishedVersions(
     )) {
       return result;
     }
-    if (attempt < 6) await wait([5000, 10000, 20000, 30000, 50000, 70000][attempt]);
+    if (attempt < delays.length) await wait(delays[attempt]);
   }
   throw new Error('Expected GitHub release or exact npm publication unavailable after retrying.');
 }
