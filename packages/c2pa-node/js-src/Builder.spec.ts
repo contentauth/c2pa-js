@@ -21,6 +21,7 @@ import * as crypto from "crypto";
 import { vi } from "vitest";
 import http from "http";
 import type { AddressInfo } from "net";
+import { decode, Tag } from "cbor2";
 
 import { getNeonBinary } from "./binary.js";
 import type {
@@ -54,6 +55,46 @@ class TestSigner {
     const signature = sign.sign(this.privateKey);
     return signature;
   };
+}
+
+// The COSE_Sign1 of the active manifest's claim signature: the content of the last
+// `c2pa.signature` JUMBF box in the manifest store.
+function claimSignature(manifest: Buffer): Buffer {
+  const signatures: Buffer[] = [];
+  const walk = (bytes: Buffer, label?: string) => {
+    let offset = 0;
+    let boxLabel = label;
+    while (offset + 8 <= bytes.length) {
+      const size = bytes.readUInt32BE(offset);
+      const type = bytes.toString("latin1", offset + 4, offset + 8);
+      const body = bytes.subarray(offset + 8, offset + size);
+      if (type === "jumb") walk(body);
+      else if (type === "jumd") {
+        // UUID (16 bytes), toggles (1 byte), then a null-terminated label.
+        const end = body.indexOf(0, 17);
+        boxLabel = body.toString("utf8", 17, end);
+      } else if (type === "cbor" && boxLabel === "c2pa.signature")
+        signatures.push(body);
+      offset += size;
+    }
+  };
+  walk(manifest);
+  expect(signatures.length).toBeGreaterThan(0);
+  return signatures[signatures.length - 1]!;
+}
+
+function unprotectedHeader(manifest: Buffer): Map<unknown, unknown> {
+  const sign1 = decode(claimSignature(manifest), { preferMap: true }) as Tag;
+  expect(sign1.tag).toBe(18);
+  return (sign1.contents as unknown[])[1] as Map<unknown, unknown>;
+}
+
+function stapledOcspVals(manifest: Buffer): Buffer[] {
+  const rVals = unprotectedHeader(manifest).get("rVals") as Map<
+    unknown,
+    unknown
+  >;
+  return (rVals.get("ocspVals") as Uint8Array[]).map((v) => Buffer.from(v));
 }
 
 describe("TestSigner", () => {
@@ -669,6 +710,104 @@ describe("Builder", () => {
       },
       30000,
     );
+
+    describe("OCSP stapling", () => {
+      const ocspResponses = [Buffer.alloc(1024, 1), Buffer.alloc(1024, 2)];
+      const reserveFor = (responses: Buffer[]) =>
+        10000 + responses.reduce((total, r) => total + r.length, 0);
+
+      const callbackSigner = (responses?: Buffer[]) =>
+        CallbackSigner.newSigner(
+          {
+            alg: "es256",
+            certs: [publicKey],
+            reserveSize: reserveFor(responses ?? []),
+            directCoseHandling: false,
+            ...(responses && { ocspResponses: responses }),
+          },
+          new TestSigner(privateKey).sign,
+        );
+
+      it("should staple the responses under rVals.ocspVals in chain order with a callback signer", async () => {
+        const manifest = await builder.signAsync(
+          callbackSigner(ocspResponses),
+          source,
+          { buffer: null },
+        );
+
+        expect(stapledOcspVals(manifest)).toEqual(ocspResponses);
+      });
+
+      it("should staple the responses under rVals.ocspVals in chain order with a local signer", () => {
+        const signer = LocalSigner.newSigner(
+          publicKey,
+          privateKey,
+          "es256",
+          undefined,
+          ocspResponses,
+        );
+
+        const manifest = builder.sign(signer, source, { buffer: null });
+
+        expect(stapledOcspVals(manifest)).toEqual(ocspResponses);
+      });
+
+      it("should write no rVals when no responses are given", async () => {
+        const manifest = await builder.signAsync(callbackSigner(), source, {
+          buffer: null,
+        });
+
+        expect(unprotectedHeader(manifest).get("rVals")).toBeUndefined();
+      });
+
+      it("should forward the responses through an identity assertion signer", async () => {
+        const { IdentityAssertionSigner } = await import(
+          "./IdentityAssertion.js"
+        );
+        const signer = IdentityAssertionSigner.new(
+          callbackSigner(ocspResponses).getHandle(),
+        );
+
+        const manifest = await builder.signAsync(signer, source, {
+          buffer: null,
+        });
+
+        expect(stapledOcspVals(manifest)).toEqual(ocspResponses);
+      });
+
+      it("should grow a local signer's reserve size by the responses' length", () => {
+        const plain = LocalSigner.newSigner(publicKey, privateKey, "es256");
+        const stapling = LocalSigner.newSigner(
+          publicKey,
+          privateKey,
+          "es256",
+          undefined,
+          ocspResponses,
+        );
+
+        expect(stapling.reserveSize() - plain.reserveSize()).toBeGreaterThanOrEqual(
+          ocspResponses[0].length + ocspResponses[1].length,
+        );
+      });
+
+      it.each([
+        ["an empty response", [Buffer.alloc(0)], RangeError],
+        ["a response that is not a Buffer", ["not a buffer"], TypeError],
+      ])("should reject %s", (_, responses, error) => {
+        expect(() =>
+          callbackSigner(responses as unknown as Buffer[]),
+        ).toThrow(error);
+        expect(() =>
+          LocalSigner.newSigner(
+            publicKey,
+            privateKey,
+            "es256",
+            undefined,
+            responses as unknown as Buffer[],
+          ),
+        ).toThrow(error);
+      });
+    });
 
     it("should preserve JSON assertion characters without escaping", async () => {
       const fingerprintAssertion = JSON.stringify({

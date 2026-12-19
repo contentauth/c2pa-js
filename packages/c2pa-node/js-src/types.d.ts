@@ -176,6 +176,12 @@ export interface JsCallbackSignerConfig {
   // When true, the callback function should return fully-formed COSE data.
   // When false, the callback function should return raw signature data and the c2pa SDK will handle COSE wrapping.
   directCoseHandling: boolean;
+  // DER-encoded OCSP responses stapled into the signature, in chain order with the signing
+  // certificate first. Include their lengths in reserveSize. Ignored when directCoseHandling is true.
+  // The buffers are copied when the signer is created: changing them afterwards does not change an
+  // existing signer. To staple fresher responses (e.g. in a long-lived signing service, before
+  // their nextUpdate), fetch them and create a new signer, growing reserveSize if they are larger.
+  ocspResponses?: Buffer[];
 }
 
 export interface SignerPayload {
