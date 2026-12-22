@@ -128,6 +128,26 @@ describe('builder', () => {
         });
       });
 
+      test('rejects malformed trust anchors without poisoning the worker', async ({
+        c2pa
+      }) => {
+        const invalid = new Context({
+          trust: {
+            trustAnchors:
+              '-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----'
+          }
+        });
+        await expect(Builder.new(c2pa, invalid)).rejects.toThrow();
+
+        const builder = await Builder.new(c2pa);
+
+        try {
+          expect(await builder.getDefinition()).toBeDefined();
+        } finally {
+          await builder.free();
+        }
+      });
+
       test('does not expose its internal worker/id via enumeration or serialization', async ({
         c2pa
       }) => {
@@ -1432,6 +1452,41 @@ describe('builder', () => {
           })
         ).rejects.toThrow('ingredient boom');
       });
+    });
+
+    test('rejects v1 signing and can then sign a v2 claim on the same worker', async ({
+      c2pa
+    }) => {
+      const builder = await Builder.new(
+        c2pa,
+        new Context({ verify: { verifyAfterSign: false } })
+      );
+      const blob = await getBlobForAsset(C_JPG);
+      const signer = await createTestSigner();
+
+      try {
+        await builder.updateManifestProperty('claim_version', 1);
+        await expect(builder.sign(signer, blob.type, blob)).rejects.toThrow(
+          'signing C2PA v1 claims was removed in 0.93.0'
+        );
+
+        await builder.updateManifestProperty('claim_version', 2);
+        const signed = await builder.sign(signer, blob.type, blob);
+        const reader = await Reader.fromBlob(
+          c2pa,
+          blob.type,
+          new Blob([signed]),
+          new Context({ verify: { verifyAfterReading: false } })
+        );
+
+        try {
+          expect((await reader?.activeManifest())?.claim_version).toBe(2);
+        } finally {
+          await reader?.free();
+        }
+      } finally {
+        await builder.free();
+      }
     });
 
     describe('sign JXL file, then read it back', () => {
