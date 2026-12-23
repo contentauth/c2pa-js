@@ -1,5 +1,11 @@
 # @contentauth/c2pa-node
 
+## 0.12.6
+
+### Patch Changes
+
+- 1531f61: Add `ocspResponses` to `JsCallbackSignerConfig` and `LocalSigner.newSigner` to staple pre-fetched OCSP responses for the signing certificate chain into signatures.
+
 ## 0.12.5
 
 ### Patch Changes
