@@ -10,6 +10,17 @@ As a guiding philosophy, `c2pa-web` attempts to adhere closely to the API paradi
 npm install @contentauth/c2pa-web
 ```
 
+## C2PA claim versions
+
+With c2pa-rs 0.93, reading and validating existing C2PA v1 manifests remains
+supported, including their use as ingredients. New signatures require C2PA v2:
+omit `claim_version` (the default) or set it to `2`. Signing with `claim_version: 1`
+and restoring a v1 builder archive now fail. Recreate a legacy archive as a v2
+builder rather than silently changing its claim version.
+
+Trust anchors must contain parseable PEM certificates when constructing a
+`Reader` or `Builder`. A PEM marker around placeholder text is not a valid anchor.
+
 ## Documentation
 
 The [versioned web API documentation](https://contentauth.github.io/c2pa-js/web/)

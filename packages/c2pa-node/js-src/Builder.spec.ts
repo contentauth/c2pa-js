@@ -344,6 +344,29 @@ describe("Builder", () => {
       expect(activeManifest?.title).toBe("Test_Manifest");
     });
 
+    it("rejects v1 signing without output and can then sign a v2 claim", async () => {
+      const signer = LocalSigner.newSigner(publicKey, privateKey, "es256");
+      const dest: DestinationBufferAsset = { buffer: null };
+      builder.updateManifestProperty("claim_version", 1);
+
+      expect(() => builder.sign(signer, source, dest)).toThrow(
+        "signing C2PA v1 claims was removed in 0.93.0",
+      );
+      expect(dest.buffer).toBeNull();
+
+      builder.updateManifestProperty("claim_version", 2);
+      builder.sign(signer, source, dest);
+      if (!dest.buffer) {
+        throw new Error("Expected a signed v2 asset");
+      }
+
+      const reader = await Reader.fromAsset({
+        buffer: dest.buffer,
+        mimeType: "image/jpeg",
+      });
+      expect(reader?.getActive()?.claim_version).toBe(2);
+    });
+
     it("removes exact assertion labels and signs with the remaining references and resources", async () => {
       const label = "org.test.private";
       const publicReference = { reference: { uri: "https://example.com/public" } };
@@ -1445,7 +1468,7 @@ describe("Builder", () => {
     });
 
     it("newAsync(context) fetches trust-anchor URLs before creating the Builder", async () => {
-      const pem = "-----BEGIN CERTIFICATE-----\nanchor\n-----END CERTIFICATE-----";
+      const pem = publicKey.toString();
       const fetch = vi.fn(async () => new Response(pem));
       vi.stubGlobal("fetch", fetch);
 
@@ -1464,10 +1487,8 @@ describe("Builder", () => {
     });
 
     it("resolves updated trust settings with a fresh Context while preserving existing instances", async () => {
-      const pem1 =
-        "-----BEGIN CERTIFICATE-----\nanchor one\n-----END CERTIFICATE-----";
-      const pem2 =
-        "-----BEGIN CERTIFICATE-----\nanchor two\n-----END CERTIFICATE-----";
+      const pem1 = publicKey.toString();
+      const pem2 = await fs.readFile("./tests/fixtures/certs/ed25519.pub", "utf8");
       const pems = [pem1, pem2];
       let fetchCount = 0;
       const fetch = vi.fn(async () => new Response(pems[fetchCount++] ?? ""));
@@ -1512,10 +1533,8 @@ describe("Builder", () => {
     });
 
     it("does not reuse another Context's native settings when fresh resolution fails", async () => {
-      const pem1 =
-        "-----BEGIN CERTIFICATE-----\nanchor one\n-----END CERTIFICATE-----";
-      const pem2 =
-        "-----BEGIN CERTIFICATE-----\nanchor two\n-----END CERTIFICATE-----";
+      const pem1 = publicKey.toString();
+      const pem2 = await fs.readFile("./tests/fixtures/certs/ed25519.pub", "utf8");
       const fetch = vi
         .fn()
         .mockResolvedValueOnce(new Response(pem1))
@@ -1561,7 +1580,7 @@ describe("Builder", () => {
     });
 
     it("newAsync(context) retries failed trust-anchor fetches", async () => {
-      const pem = "-----BEGIN CERTIFICATE-----\nanchor\n-----END CERTIFICATE-----";
+      const pem = publicKey.toString();
       const fetch = vi
         .fn()
         .mockResolvedValueOnce(new Response("", { status: 503 }))
@@ -1580,6 +1599,24 @@ describe("Builder", () => {
       } finally {
         vi.unstubAllGlobals();
       }
+    });
+
+    it("rejects malformed trust anchors without reusing a valid native Context", async () => {
+      const context = new Context({
+        trust: {
+          trustAnchors: publicKey.toString(),
+        },
+      });
+      await Builder.newAsync(context);
+
+      const invalid = new Context({
+        trust: {
+          trustAnchors:
+            "-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----",
+        },
+      });
+      await expect(Builder.newAsync(invalid)).rejects.toThrow("Invalid settings");
+      await expect(Builder.newAsync(context)).resolves.toBeInstanceOf(Builder);
     });
 
     it("withJsonAsync(json, context) applies the Context's settings", async () => {

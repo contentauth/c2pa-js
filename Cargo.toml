@@ -7,7 +7,8 @@ members = ['packages/c2pa-wasm', 'packages/c2pa-types', 'packages/c2pa-node']
 rust-version = "1.96.0"
 
 [workspace.dependencies]
-c2pa = { version = "=0.92.9", features = [
+# Preflight only: replace with the released registry version before publishing.
+c2pa = { git = "https://github.com/contentauth/c2pa-rs", rev = "29acc00234e300d548d87a2bd9405879ea80137d", features = [
     "unstable_builder_filter",
     "pdf",
     "rust_native_crypto",
