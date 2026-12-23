@@ -23,6 +23,97 @@ import SAMPLE1_JXL from 'test/assets/sample1.jxl';
 
 describe('builder', () => {
   describe('creation', () => {
+    describe('derive', () => {
+      test('preserves working-store resources, effective context and deferred edit intent', async ({ c2pa }) => {
+        const project = await Builder.fromDefinition(c2pa, {
+          claim_generator_info: [{ name: 'Derive test' }],
+          title: 'Edited asset',
+          format: 'image/jpeg',
+          instance_id: 'derive-test',
+          thumbnail: { format: 'image/jpeg', identifier: 'claim-thumbnail.jpg' },
+          ingredients: [],
+          assertions: []
+        }, new Context({ verify: { verifyAfterReading: false, verifyAfterSign: false } }));
+        const blob = await getBlobForAsset(C_JPG);
+        const component = await getBlobForAsset(C_with_CAWG_data);
+        await project.setIntent('edit');
+        await project.addResourceFromBlob('claim-thumbnail.jpg', blob);
+        await project.addAssertion('org.test.private', { note: 1 });
+        const reference = { reference: { uri: 'https://example.com/public' } };
+        await project.addAssertion('c2pa.asset-ref', {
+          references: [reference, { reference: { uri: 'https://example.com/private' } }]
+        });
+        const before = await project.getDefinition();
+        const derived = await project.derive();
+
+        await derived.removeAssertions('org.test.private');
+        await derived.updateAssertion('c2pa.asset-ref', () => ({ references: [reference] }));
+        await derived.addIngredientFromBlob({ relationship: 'componentOf' }, component.type, component);
+        const [added] = (await derived.getDefinition()).ingredients ?? [];
+        expect(added?.active_manifest).toBeDefined();
+        expect(added?.validation_results?.activeManifest?.failure ?? []).not.toContainEqual(
+          expect.objectContaining({ code: 'signingCredential.untrusted' })
+        );
+
+        const signed = await derived.sign(await createTestSigner(), blob.type, blob);
+        const reader = await Reader.fromBlob(c2pa, blob.type, new Blob([signed]),
+          new Context({ verify: { verifyAfterReading: false } }));
+        try {
+          const manifest = await reader?.activeManifest();
+          if (!reader || !manifest?.thumbnail) throw new Error('Expected a restored thumbnail');
+          expect(manifest.title).toBe(before.title);
+          expect(manifest.claim_generator_info).toContainEqual(expect.objectContaining({ name: 'Derive test' }));
+          expect(manifest.ingredients).toEqual(expect.arrayContaining([
+            expect.objectContaining({ relationship: 'parentOf', active_manifest: expect.any(String) }),
+            expect.objectContaining({ relationship: 'componentOf', active_manifest: added?.active_manifest })
+          ]));
+          expect(manifest.assertions?.find((assertion) => assertion.label.startsWith('c2pa.actions'))?.data).toEqual(
+            expect.objectContaining({ actions: expect.arrayContaining([expect.objectContaining({ action: 'c2pa.opened' })]) })
+          );
+          expect(manifest.assertions?.map((assertion) => assertion.label)).not.toContain('org.test.private');
+          expect(manifest.assertions).toContainEqual(expect.objectContaining({
+            label: 'c2pa.asset-ref', data: { references: [reference] }
+          }));
+          expect(await reader.resourceToBytes(manifest.thumbnail.identifier)).toEqual(new Uint8Array(await blob.arrayBuffer()));
+          expect(await project.getDefinition()).toEqual(before);
+        } finally {
+          await reader?.free();
+          await derived.free();
+          await project.free();
+        }
+      });
+
+      test('preserves remote and no-embed options and leaves the source usable after failure', async ({ c2pa }) => {
+        const project = await Builder.new(c2pa, new Context({ verify: { verifyAfterSign: false } }));
+        const url = 'https://example.com/derived.c2pa';
+        await project.setIntent('edit');
+        await project.setRemoteUrl(url);
+        await project.setNoEmbed(true);
+        await project.addAssertion('org.test.derived', { note: 1 });
+
+        const derived = await project.derive();
+        const blob = await getBlobForAsset(C_JPG);
+        const { asset, manifest } = await derived.signAndGetManifestBytes(await createTestSigner(), blob.type, blob);
+        const decoder = new TextDecoder();
+        expect(decoder.decode(asset)).toContain(url);
+        expect(decoder.decode(asset)).not.toContain(decoder.decode(manifest));
+        await derived.free();
+        await project.free();
+
+        const incomplete = await Builder.fromDefinition(c2pa, {
+          format: 'image/jpeg',
+          instance_id: 'incomplete',
+          thumbnail: { format: 'image/jpeg', identifier: 'missing.jpg' }
+        });
+        const before = await incomplete.getDefinition();
+        await expect(incomplete.derive()).rejects.toThrow('ResourceNotFound("missing.jpg")');
+        expect(await incomplete.getDefinition()).toEqual(before);
+        await incomplete.addResourceFromBlob('missing.jpg', blob);
+        await (await incomplete.derive()).free();
+        await incomplete.free();
+      });
+    });
+
     describe('new', () => {
       test('should create a builder with a default manifest', async ({
         c2pa
@@ -154,6 +245,29 @@ describe('builder', () => {
     });
 
     describe('fromArchive', () => {
+      test('removes exact assertions from a restored archive without editing the live builder', async ({
+        c2pa
+      }) => {
+        const builder = await Builder.new(c2pa);
+        const label = 'org.test.private';
+        await builder.addAssertion(label, { note: 1 });
+        const before = await builder.getDefinition();
+        const archive = new Blob([await builder.toArchive()]);
+
+        const restored = await Builder.fromArchive(c2pa, archive);
+        try {
+          expect((await restored.getDefinition()).assertions?.map((assertion) => assertion.label)).toContain(label);
+          await restored.removeAssertions(label);
+
+          const definition = await restored.getDefinition();
+          expect(definition.assertions?.map((assertion) => assertion.label)).not.toContain(label);
+          expect(await builder.getDefinition()).toEqual(before);
+        } finally {
+          await restored.free();
+          await builder.free();
+        }
+      });
+
       test('should apply the given Context', async ({ c2pa }) => {
         const context = new Context({
           verify: {
@@ -690,6 +804,82 @@ describe('builder', () => {
           })
         ).rejects.toThrow('boom from predicate');
       });
+    });
+
+    test('removes exact assertion labels and signs with the remaining references and resources', async ({
+      c2pa
+    }) => {
+      const builder = await Builder.fromDefinition(
+        c2pa,
+        {
+          claim_generator_info: [{ name: 'c2pa-web-test' }],
+          format: 'image/jpeg',
+          instance_id: 'removed-assertions',
+          title: 'Edited asset',
+          thumbnail: { format: 'image/jpeg', identifier: 'claim-thumbnail.jpg' },
+          ingredients: [],
+          assertions: []
+        },
+        new Context({ verify: { verifyAfterSign: false } })
+      );
+      const blob = await getBlobForAsset(C_JPG);
+      await builder.setIntent('edit');
+      await builder.addIngredientFromBlob({ relationship: 'parentOf' }, blob.type, blob);
+      await builder.addResourceFromBlob('claim-thumbnail.jpg', blob);
+
+      const label = 'org.test.private';
+      const publicReference = { reference: { uri: 'https://example.com/public' } };
+      const privateReference = { reference: { uri: 'https://example.com/private' } };
+      await builder.addAssertion(label, { note: 1 });
+      await builder.addAssertion(`${label}.other`, { note: 2 });
+      await builder.addAssertion(label, { note: 3 });
+      await builder.addAssertion('c2pa.asset-ref', { references: [publicReference, privateReference] });
+      const before = await builder.getDefinition();
+
+      await builder.removeAssertions('org.test.missing');
+      await expect(Reflect.apply(builder.removeAssertions, builder, [null])).rejects.toThrow();
+      expect(await builder.getDefinition()).toEqual(before);
+      await builder.removeAssertions(label);
+      expect(await builder.getDefinition()).toEqual({
+        ...before,
+        assertions: before.assertions?.filter((assertion) => assertion.label !== label)
+      });
+      await builder.updateAssertion('c2pa.asset-ref', () => ({ references: [publicReference] }));
+
+      const signer = await createTestSigner();
+      const signed = await builder.sign(signer, 'image/jpeg', blob);
+      const reader = await Reader.fromBlob(
+        c2pa,
+        'image/jpeg',
+        new Blob([signed], { type: 'image/jpeg' }),
+        new Context({ verify: { verifyAfterReading: false } })
+      );
+      try {
+        if (!reader) {
+          throw new Error('Expected a signed manifest');
+        }
+        const manifest = await reader.activeManifest();
+        expect(manifest.assertions?.map((assertion) => assertion.label)).not.toContain(label);
+        expect(manifest.assertions).toEqual(expect.arrayContaining([
+          expect.objectContaining({ label: `${label}.other` }),
+          expect.objectContaining({ label: 'c2pa.asset-ref', data: { references: [publicReference] } })
+        ]));
+        expect(manifest.assertions?.find((assertion) => assertion.label.startsWith('c2pa.actions'))?.data).toEqual(
+          expect.objectContaining({ actions: expect.arrayContaining([expect.objectContaining({ action: 'c2pa.opened' })]) })
+        );
+        expect(manifest.ingredients).toEqual(expect.arrayContaining([
+          expect.objectContaining({ relationship: 'parentOf', active_manifest: expect.any(String) })
+        ]));
+        if (!manifest.thumbnail) {
+          throw new Error('Expected a claim thumbnail');
+        }
+        expect(await reader.resourceToBytes(manifest.thumbnail.identifier)).toEqual(
+          new Uint8Array(await blob.arrayBuffer())
+        );
+      } finally {
+        await reader?.free();
+        await builder.free();
+      }
     });
 
     describe('updateAssertion', () => {

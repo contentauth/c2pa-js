@@ -111,6 +111,100 @@ test('reconciliation requires exact GitHub and npm evidence, paginates and retri
   await assert.rejects(publishedVersions(api, [], async () => ({ ok: false, status: 503 })), /HTTP 503/);
 });
 
+test('binary and documentation verification share bounded exponential publication backoff', async (t) => {
+  const workflow = await readFile(
+    new URL('.github/workflows/release.yml', ROOT),
+    'utf8'
+  );
+  const shell = workflow
+    .split('      - name: Verify published c2pa-node version\n')[1]
+    .split('        run: |\n')[1]
+    .split('\n      - ')[0]
+    .split('\n')
+    .map((line) => line.replace(/^ {10}/, ''))
+    .join('\n');
+  const nodeTag = '@contentauth/c2pa-node@0.12.0';
+
+  for (const [scenario, visibleAfter] of [
+    ['already visible', 0],
+    ['visible after five minutes', 300000],
+    ['unavailable throughout the wait', 900000]
+  ]) {
+    await t.test(scenario, async () => {
+      const succeeds = visibleAfter < 900000;
+      const run = spawnSync('bash', ['-eo', 'pipefail', '-c', `
+elapsed=0
+checks=0
+trap 'echo "CHECKS $checks"' EXIT
+npm() {
+  checks=$((checks + 1))
+  if [ "$elapsed" -ge "$VISIBLE_AFTER_MS" ]; then
+    echo "$PUBLISHED_VERSION"
+  else
+    return 1
+  fi
+}
+sleep() {
+  elapsed=$((elapsed + $1 * 1000))
+  echo "WAIT $(( $1 * 1000 ))"
+}
+${shell}
+`], {
+        encoding: 'utf8',
+        timeout: 10000,
+        env: {
+          ...process.env,
+          PUBLISHED_VERSION: '0.12.0',
+          VISIBLE_AFTER_MS: String(visibleAfter)
+        }
+      });
+      assert.equal(run.status, succeeds ? 0 : 1, run.stderr);
+      const binaryWaits = [...run.stdout.matchAll(/^WAIT (\d+)$/gm)]
+        .map((match) => Number(match[1]));
+      const totalWait = binaryWaits.reduce((sum, delay) => sum + delay, 0);
+      if (succeeds) {
+        assert.ok(totalWait >= visibleAfter);
+        if (visibleAfter === 0) assert.deepEqual(binaryWaits, []);
+      } else {
+        assert.match(run.stderr, /refusing to build\/upload binaries/);
+        assert.ok(totalWait >= 600000 && totalWait <= 900000);
+      }
+      assert.ok(binaryWaits.every((delay) => delay > 0 && delay <= 120000));
+      for (let index = 1; index < binaryWaits.length; index++) {
+        assert.equal(binaryWaits[index], Math.min(binaryWaits[index - 1] * 2, 120000));
+      }
+      assert.match(run.stdout, new RegExp(`^CHECKS ${binaryWaits.length + 1}$`, 'm'));
+
+      const docsWaits = [];
+      let elapsed = 0;
+      let checks = 0;
+      const api = async () => {
+        checks++;
+        return [release, { ...release, tag_name: nodeTag }];
+      };
+      const fetcher = async (url) => {
+        const name = decodeURIComponent(new URL(url).pathname.slice(1));
+        const version = name === PACKAGE_NAMES.web ? '0.17.0' : '0.12.0';
+        return { ok: true, json: async () => ({
+          name,
+          versions: elapsed >= visibleAfter ? { [version]: { name, version } } : {}
+        }) };
+      };
+      const verification = publishedVersions(api, [tag, nodeTag], fetcher, async (delay) => {
+        docsWaits.push(delay);
+        elapsed += delay;
+      });
+      if (succeeds) {
+        assert.deepEqual(await verification, { web: ['0.17.0'], node: ['0.12.0'] });
+      } else {
+        await assert.rejects(verification, /unavailable after retrying/);
+      }
+      assert.deepEqual(docsWaits, binaryWaits);
+      assert.equal(checks, docsWaits.length + 1);
+    });
+  }
+});
+
 function fakeGitHub({ conflict = false, reject = 0 } = {}) {
   let head = 'head-1';
   const configs = { web: structuredClone(initial), node: structuredClone(initial) };

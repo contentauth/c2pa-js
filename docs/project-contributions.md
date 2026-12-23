@@ -214,6 +214,11 @@ events remain safe to reconcile. Expected releases
 from Changesets or manual tag inputs are retried and fail explicitly if unavailable.
 Reconciliation does not depend on any single event's payload.
 
+Expected-publication verification uses the same capped exponential backoff as
+native binary npm verification: an immediate check followed by delays starting
+at 5 seconds and capped at 120 seconds. The 11 checks allow 12 minutes 35 seconds
+of total sleep, plus registry request time, before failing without promotion.
+
 The writer reads both manifests from current `main`, creates a tree based on that
 commit, and updates the ref without force. A concurrent change causes up to five
 attempts, each recomputing from current manifests, including human retirement.

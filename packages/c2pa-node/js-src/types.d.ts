@@ -247,6 +247,11 @@ export interface BuilderInterface {
     assertionKind?: ManifestAssertionKind,
   ): void;
   /**
+   * Removes every assertion with the exact label from this builder's manifest definition.
+   * A missing label is a no-op. Assertions in ingredient manifests and assertions generated at signing are unaffected.
+   */
+  removeAssertions(label: string): Promise<void>;
+  /**
    * Add a resource from a buffer or file
    * @param uri The URI of the resource
    * @param resource The source and format of the resource
@@ -274,6 +279,12 @@ export interface BuilderInterface {
    * @param asset The file or buffer for the archive
    */
   toArchive(asset: DestinationAsset): Promise<void>;
+
+  /**
+   * Restores an independent builder from this builder's working-store archive,
+   * retaining its effective Context, intent, and export options.
+   */
+  derive(): Promise<BuilderInterface>;
 
   /**
    * Sign an asset from a buffer or file

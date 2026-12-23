@@ -27,6 +27,18 @@ baseline so newer runner images cannot supply incompatible cached output.
 
 Leaving the version empty preserves the manual documentation-only workflow.
 
+## Publication visibility retries
+
+An npm publication can take several minutes to become visible after Changesets
+reports success. Native binary verification and documentation reconciliation
+both check immediately, then use exponential backoff starting at 5 seconds and
+capped at 120 seconds. There are 11 checks with 12 minutes 35 seconds of total
+sleep, plus the time spent on registry requests.
+
+If the expected publication is still unavailable, verification fails explicitly:
+native binaries are not built or uploaded, and documentation promotion does not
+proceed.
+
 ## Dry runs (verification without upload)
 
 To verify a rebuild before uploading release assets, enter a version and enable

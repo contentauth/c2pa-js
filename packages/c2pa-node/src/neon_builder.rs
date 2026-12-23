@@ -37,6 +37,67 @@ pub struct NeonBuilder {
     builder: Arc<Mutex<Builder>>,
 }
 
+fn derive_from_working_store(source: &Builder) -> c2pa::Result<Builder> {
+    let mut archive = Cursor::new(Vec::new());
+    source.to_archive(&mut archive)?;
+
+    let reader =
+        Reader::from_shared_context(source.context()).with_stream("application/c2pa", archive)?;
+    // Archive restoration retains the claim thumbnail reference but not its resource store.
+    let thumbnail = reader
+        .active_manifest()
+        .and_then(|manifest| manifest.thumbnail_ref())
+        .map(|reference| {
+            let mut bytes = Cursor::new(Vec::new());
+            reader.resource_to_stream(&reference.identifier, &mut bytes)?;
+            bytes.set_position(0);
+            Ok::<_, c2pa::Error>((reference.format.clone(), bytes))
+        })
+        .transpose()?;
+
+    let mut derived = reader.into_builder()?;
+    if let Some((format, mut bytes)) = thumbnail {
+        derived.set_thumbnail(format, &mut bytes)?;
+    }
+
+    if let Some(intent) = source.intent() {
+        derived.set_intent(intent);
+    }
+
+    derived.remote_url.clone_from(&source.remote_url);
+    derived.no_embed = source.no_embed;
+    derived
+        .timestamp_manifest_labels
+        .clone_from(&source.timestamp_manifest_labels);
+    if let Some(path) = source.base_path() {
+        derived.set_base_path(path);
+    }
+
+    Ok(derived)
+}
+
+#[cfg(test)]
+mod derive_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_native_timestamp_labels_and_resource_path() -> c2pa::Result<()> {
+        let mut source = Builder::default();
+        source.set_base_path("resource-base");
+        source.timestamp_manifest_labels.insert("label".to_owned());
+
+        let derived = derive_from_working_store(&source)?;
+
+        assert!(Arc::ptr_eq(source.context(), derived.context()));
+        assert_eq!(derived.base_path(), source.base_path());
+        assert_eq!(
+            derived.timestamp_manifest_labels,
+            source.timestamp_manifest_labels
+        );
+        Ok(())
+    }
+}
+
 impl NeonBuilder {
     pub fn new(mut cx: FunctionContext) -> JsResult<JsBox<Self>> {
         // Parse optional settings parameter (argument 0)
@@ -150,6 +211,22 @@ impl NeonBuilder {
         };
 
         Ok(cx.undefined())
+    }
+
+    pub fn remove_assertions(mut cx: FunctionContext) -> JsResult<JsPromise> {
+        let this = cx.this::<JsBox<Self>>()?;
+        let label = cx.argument::<JsString>(0)?.value(&mut cx);
+        let builder = Arc::clone(&this.builder);
+
+        Ok(cx
+            .task(move || {
+                let mut builder = runtime().block_on(builder.lock());
+                builder
+                    .definition
+                    .assertions
+                    .retain(|assertion| assertion.label != label);
+            })
+            .promise(|mut cx, ()| Ok(cx.undefined())))
     }
 
     pub fn add_resource(mut cx: FunctionContext) -> JsResult<JsPromise> {
@@ -345,6 +422,25 @@ impl NeonBuilder {
                 },
             );
         Ok(promise)
+    }
+
+    pub fn derive(mut cx: FunctionContext) -> JsResult<JsPromise> {
+        let this = cx.this::<JsBox<Self>>()?;
+        let builder = Arc::clone(&this.builder);
+
+        Ok(cx
+            .task(move || {
+                let source = runtime().block_on(builder.lock());
+                derive_from_working_store(&source).map_err(Error::from)
+            })
+            .promise(
+                |mut cx, result: crate::error::Result<Builder>| match result {
+                    Ok(builder) => Ok(cx.boxed(Self {
+                        builder: Arc::new(Mutex::new(builder)),
+                    })),
+                    Err(err) => as_js_error(&mut cx, err).and_then(|err| cx.throw(err)),
+                },
+            ))
     }
 
     pub fn sign(mut cx: FunctionContext) -> JsResult<JsBuffer> {

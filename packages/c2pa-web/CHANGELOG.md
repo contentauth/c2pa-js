@@ -1,5 +1,21 @@
 # @contentauth/c2pa-web
 
+## 0.17.5
+
+### Patch Changes
+
+- cf5b22c: chore: Bump c2pa-rs version to v0.92.9
+- Updated dependencies [cf5b22c]
+  - @contentauth/c2pa-wasm@0.15.5
+
+## 0.17.4
+
+### Patch Changes
+
+- d5ec32b: Add `Builder.derive()` to restore an independent builder from a working-store archive while preserving the original context, deferred intent, and export options. Add `Builder.removeAssertions(label)` to remove all exact-label matches without changing other assertions. Derivation preserves referenced thumbnails; unreferenced live resources are not carried over.
+- Updated dependencies [d5ec32b]
+  - @contentauth/c2pa-wasm@0.15.4
+
 ## 0.17.3
 
 ### Patch Changes

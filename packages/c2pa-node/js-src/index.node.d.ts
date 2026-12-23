@@ -59,6 +59,7 @@ declare module "index.node" {
     assertion: unknown,
     assertionKind?: ManifestAssertionKind,
   ): void;
+  export function builderRemoveAssertions(label: string): Promise<void>;
   export function builderAddResource(
     uri: string,
     resource: SourceAsset,
@@ -72,6 +73,7 @@ declare module "index.node" {
     asset: SourceAsset,
     settings?: string | NeonContextHandle,
   ): Promise<NeonBuilderHandle>;
+  export function builderDerive(): Promise<NeonBuilderHandle>;
   export function builderSign(
     signer: NeonLocalSignerHandle,
     input: SourceAsset,
