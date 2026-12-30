@@ -84,7 +84,7 @@
     "node-fetch": "^3.3.2",
     "pkg-dir": "^8.0.0",
     "pretty-bytes": "^6.1.1",
-    "unzipper": "^0.10.14"
+    "unzipper": "^0.12.5"
   },
   "packageManager": "pnpm@10.34.9",
   "nx": {
